@@ -6,6 +6,7 @@ import { profiles } from '@/lib/db/schema';
 import { BottomNav } from '@/components/layout/bottom-nav';
 import { SidebarNav } from '@/components/layout/sidebar-nav';
 import { AppHeader } from '@/components/layout/app-header';
+import { ProductCatalogProvider } from '@/components/shopping/product-catalog-provider';
 
 export default async function AppLayout({
   children,
@@ -33,7 +34,11 @@ export default async function AppLayout({
         <AppHeader displayName={profile.displayName} />
 
         <main className="flex-1 pb-[calc(5rem+env(safe-area-inset-bottom,0px))] lg:pb-0">
-          <div className="mx-auto max-w-lg lg:max-w-2xl">{children}</div>
+          <div className="mx-auto max-w-lg lg:max-w-2xl">
+            <ProductCatalogProvider key={profile.familyId}>
+              {children}
+            </ProductCatalogProvider>
+          </div>
         </main>
       </div>
 

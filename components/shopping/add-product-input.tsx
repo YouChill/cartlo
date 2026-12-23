@@ -1,18 +1,31 @@
 'use client';
 
-import { useEffect, useRef, useState, useTransition } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Loader2, Minus, Plus, Search } from 'lucide-react';
-import { addProduct } from '@/app/(app)/actions';
-import { useProductSuggestions } from '@/hooks/use-product-suggestions';
+import {
+  useProductSuggestions,
+  type ProductSuggestion,
+} from '@/hooks/use-product-suggestions';
 import { getCategoryIcon } from '@/lib/category-icons';
 
 const AVAILABLE_UNITS = ['szt', 'g', 'kg', 'ml', 'l'] as const;
 type Unit = (typeof AVAILABLE_UNITS)[number];
 
-export function AddProductInput() {
+export type NewProduct = {
+  name: string;
+  quantity: number;
+  unit: string;
+  /** Best guess from the catalog, shown until the server confirms. */
+  category: { id: string; name: string | null; icon: string | null } | null;
+};
+
+export function AddProductInput({
+  onAdd,
+}: {
+  onAdd: (product: NewProduct) => Promise<{ success: boolean; error?: string }>;
+}) {
   const [value, setValue] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
   const { suggestions, isLoading, search, reset } = useProductSuggestions();
   const [showDropdown, setShowDropdown] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(-1);
@@ -39,40 +52,45 @@ export function AddProductInput() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const handleAddProduct = (name: string, categoryId?: string | null) => {
+  const handleAddProduct = async (name: string) => {
     const trimmed = name.trim();
     if (!trimmed) return;
 
+    const match: ProductSuggestion | undefined = suggestions.find(
+      (s) => s.name.toLowerCase() === trimmed.toLowerCase(),
+    );
+
+    // Clear right away so the next product can be typed while this one saves.
     setError(null);
     setShowDropdown(false);
+    setSelectedIndex(-1);
+    setValue('');
+    setQuantity(1);
+    setUnit('szt');
     reset();
-    startTransition(async () => {
-      const result = await addProduct(trimmed, categoryId, quantity, unit);
-      if (result.success) {
-        setValue('');
-        setQuantity(1);
-        setUnit('szt');
-      } else {
-        setError(result.error ?? 'Wystąpił błąd');
-      }
-      inputRef.current?.focus();
+    inputRef.current?.focus();
+
+    const result = await onAdd({
+      name: trimmed,
+      quantity,
+      unit,
+      category: match?.category_id
+        ? {
+            id: match.category_id,
+            name: match.category_name,
+            icon: match.category_icon,
+          }
+        : null,
     });
+    if (!result.success) {
+      setError(`${trimmed}: ${result.error ?? 'Wystąpił błąd'}`);
+    }
   };
 
   const handleSubmit = () => {
-    // If a suggestion is selected, use it
-    if (selectedIndex >= 0 && selectedIndex < suggestions.length) {
-      const suggestion = suggestions[selectedIndex];
-      handleAddProduct(suggestion.name, suggestion.category_id);
-      return;
-    }
-    // If selectedIndex points to "add as new" option
-    if (selectedIndex === suggestions.length && value.trim()) {
-      handleAddProduct(value.trim(), null);
-      return;
-    }
-    // Default: add typed value (will auto-categorize via server action)
-    handleAddProduct(value);
+    const selected =
+      selectedIndex >= 0 ? suggestions.at(selectedIndex) : undefined;
+    handleAddProduct(selected?.name ?? value);
   };
 
   const handleQuantityChange = (delta: number) => {
@@ -159,7 +177,6 @@ export function AddProductInput() {
               if (value.trim()) setShowDropdown(true);
             }}
             placeholder="Dodaj produkt..."
-            disabled={isPending}
             autoComplete="off"
             role="combobox"
             aria-expanded={showDropdown}
@@ -169,7 +186,7 @@ export function AddProductInput() {
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={isPending || !value.trim()}
+            disabled={!value.trim()}
             className="shrink-0 text-mint-500 transition-opacity disabled:opacity-30"
             aria-label="Dodaj produkt"
           >
@@ -185,8 +202,7 @@ export function AddProductInput() {
               type="button"
               onClick={() => handleQuantityChange(-1)}
               disabled={
-                isPending ||
-                (unit === 'g' || unit === 'ml' ? quantity <= 50 : quantity <= 1)
+                unit === 'g' || unit === 'ml' ? quantity <= 50 : quantity <= 1
               }
               className="flex h-6 w-6 items-center justify-center rounded-lg text-text-tertiary transition-colors hover:bg-mint-50 hover:text-mint-600 disabled:opacity-30"
               aria-label="Zmniejsz ilość"
@@ -199,7 +215,6 @@ export function AddProductInput() {
             <button
               type="button"
               onClick={() => handleQuantityChange(1)}
-              disabled={isPending}
               className="flex h-6 w-6 items-center justify-center rounded-lg text-text-tertiary transition-colors hover:bg-mint-50 hover:text-mint-600 disabled:opacity-30"
               aria-label="Zwiększ ilość"
             >
@@ -216,8 +231,7 @@ export function AddProductInput() {
                 onClick={() => {
                   if (u !== unit) handleUnitChange(u);
                 }}
-                disabled={isPending}
-                className={`rounded-lg px-2 py-0.5 text-xs font-medium transition-colors ${
+                  className={`rounded-lg px-2 py-0.5 text-xs font-medium transition-colors ${
                   u === unit
                     ? 'bg-mint-500 text-white'
                     : 'text-text-tertiary hover:bg-mint-50 hover:text-mint-600'
@@ -258,9 +272,7 @@ export function AddProductInput() {
                 key={suggestion.id}
                 role="option"
                 aria-selected={selectedIndex === index}
-                onClick={() =>
-                  handleAddProduct(suggestion.name, suggestion.category_id)
-                }
+                onClick={() => handleAddProduct(suggestion.name)}
                 className={`flex cursor-pointer items-center gap-3 px-4 py-3 ${
                   selectedIndex === index ? 'bg-mint-50' : 'hover:bg-mint-50'
                 } ${index > 0 ? 'border-t border-border-light' : ''}`}
@@ -283,7 +295,7 @@ export function AddProductInput() {
             <div
               role="option"
               aria-selected={selectedIndex === suggestions.length}
-              onClick={() => handleAddProduct(value.trim(), null)}
+              onClick={() => handleAddProduct(value)}
               className={`flex cursor-pointer items-center gap-2 border-t border-border-light px-4 py-3 ${
                 selectedIndex === suggestions.length
                   ? 'bg-mint-200'
