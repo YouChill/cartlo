@@ -14,14 +14,12 @@ export type ProductSuggestion = {
   category_icon: string | null;
 };
 
-/** Rows scanned before de-duplication — keeps the query bounded on big tables. */
-const SCAN_LIMIT = 100;
-export const DEFAULT_SUGGESTION_LIMIT = 8;
+/** A catalog row: everything the client needs to search and rank offline. */
+export type CatalogProduct = ProductSuggestion & { usage_count: number };
 
-/** Escape LIKE wildcards so a typed "%" or "_" matches literally. */
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
-}
+export const DEFAULT_SUGGESTION_LIMIT = 8;
+/** Safety cap; a real catalog is a few hundred rows. */
+const CATALOG_LIMIT = 5000;
 
 function toSuggestions(rows: Record<string, unknown>[]): ProductSuggestion[] {
   return (rows as unknown as ProductSuggestion[]).map((row) => ({
@@ -34,58 +32,33 @@ function toSuggestions(rows: Record<string, unknown>[]): ProductSuggestion[] {
 }
 
 /**
- * Keyword ("fast path") product suggestions for one user.
+ * Every product visible to the user (global + own family), one row per name.
  *
- * Everything happens in a single round trip: the family is resolved with a
- * sub-select instead of a separate profile query, categories are joined in,
- * and duplicates are collapsed server-side.
- *
- * De-duplication matters because a family that re-categorizes a global product
- * gets a family-scoped override row with the same name (see
- * `updateProductCategory`), so the same product would otherwise be listed
- * twice. The family row wins — it carries the family's own category — but the
- * group's highest usage_count is what ranks it, so an override with
- * usage_count = 0 doesn't sink a popular product.
+ * A family that re-categorizes a global product gets a family-scoped override
+ * row with the same name (see `updateProductCategory`). The family row wins —
+ * it carries the family's own category — but the group's highest usage_count
+ * is what ranks it, so an override with usage_count = 0 doesn't sink a popular
+ * product.
  */
-export function buildSuggestionQuery(
+export async function getProductCatalog(
   userId: string,
-  trimmed: string,
-  limit: number,
-) {
-  const escaped = escapeLike(trimmed);
-  const containsPattern = `%${escaped}%`;
-  const prefixPattern = `${escaped}%`;
-
-  return sql`
-    WITH scoped AS (
-      SELECT family_id FROM profiles WHERE id = ${userId}::uuid
-    ),
-    matched AS (
+): Promise<CatalogProduct[]> {
+  const result = await db.execute(sql`
+    WITH visible AS (
       SELECT
-        p.id,
-        p.name,
-        p.category_id,
-        p.family_id,
-        p.usage_count
+        p.id, p.name, p.category_id, p.family_id, p.usage_count,
+        MAX(p.usage_count) OVER (PARTITION BY lower(p.name)) AS group_usage
       FROM products p
       WHERE
-        p.name ILIKE ${containsPattern} ESCAPE '\\'
-        AND (
-          p.family_id IS NULL
-          OR p.family_id = (SELECT family_id FROM scoped)
+        p.family_id IS NULL
+        OR p.family_id = (
+          SELECT family_id FROM profiles WHERE id = ${userId}::uuid
         )
-      ORDER BY p.usage_count DESC
-      LIMIT ${SCAN_LIMIT}
-    ),
-    grouped AS (
-      SELECT
-        *,
-        MAX(usage_count) OVER (PARTITION BY lower(name)) AS group_usage
-      FROM matched
     ),
     deduped AS (
-      SELECT DISTINCT ON (lower(name)) *
-      FROM grouped
+      SELECT DISTINCT ON (lower(name))
+        id, name, category_id, group_usage
+      FROM visible
       ORDER BY lower(name), (family_id IS NOT NULL) DESC, usage_count DESC
     )
     SELECT
@@ -93,36 +66,26 @@ export function buildSuggestionQuery(
       d.name,
       d.category_id,
       c.name AS category_name,
-      c.icon AS category_icon
+      c.icon AS category_icon,
+      d.group_usage AS usage_count
     FROM deduped d
     LEFT JOIN categories c ON c.id = d.category_id
-    ORDER BY
-      (lower(d.name) = lower(${trimmed})) DESC,
-      (lower(d.name) LIKE lower(${prefixPattern}) ESCAPE '\\') DESC,
-      d.group_usage DESC,
-      d.name ASC
-    LIMIT ${limit}
-  `;
-}
+    ORDER BY d.group_usage DESC, d.name ASC
+    LIMIT ${CATALOG_LIMIT}
+  `);
 
-export async function searchProductSuggestions(
-  userId: string,
-  query: string,
-  limit: number = DEFAULT_SUGGESTION_LIMIT,
-): Promise<ProductSuggestion[]> {
-  const trimmed = query.trim();
-  if (!trimmed) return [];
-
-  const result = await db.execute(buildSuggestionQuery(userId, trimmed, limit));
-  return toSuggestions(result.rows);
+  return (result.rows as unknown as CatalogProduct[]).map((row) => ({
+    ...row,
+    usage_count: Number(row.usage_count),
+  }));
 }
 
 /**
- * Embedding-backed suggestions, used to top up a thin keyword result set.
+ * Embedding-backed suggestions, used to top up a thin local result set.
  *
  * This path calls the OpenAI embeddings API, so it costs hundreds of
- * milliseconds and must never block the keyword results — the client requests
- * it separately, after the fast results are already on screen.
+ * milliseconds — the client requests it only after the results found in its
+ * local copy of the catalog are already on screen.
  */
 export async function searchProductSuggestionsSemantic(
   userId: string,

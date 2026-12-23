@@ -2,8 +2,9 @@
 
 import { useOptimistic, useState, useTransition } from 'react';
 import { Check, Minus, Plus } from 'lucide-react';
-import { toggleShoppingItem, classifyProduct, updateQuantity } from '@/app/(app)/actions';
+import { classifyProduct, updateQuantity } from '@/app/(app)/actions';
 import { CategoryPicker } from './category-picker';
+import { useProductCatalog } from './product-catalog-provider';
 
 type CategoryData = {
   id: string;
@@ -23,6 +24,7 @@ type ShoppingItemProps = {
   checkedAt: string | null;
   memberNames: Record<string, string>;
   isUncategorized?: boolean;
+  onToggle: (isChecked: boolean) => void;
   categories?: CategoryData[];
 };
 
@@ -65,24 +67,19 @@ export function ShoppingItem({
   checkedAt,
   memberNames,
   isUncategorized,
+  onToggle,
   categories,
 }: ShoppingItemProps) {
   const [isPending, startTransition] = useTransition();
   const [isQtyPending, startQtyTransition] = useTransition();
-  const [optimisticChecked, setOptimisticChecked] = useOptimistic(isChecked);
+  const { learn } = useProductCatalog();
   const [optimisticQuantity, setOptimisticQuantity] = useOptimistic(quantity);
   const [classifyError, setClassifyError] = useState<string | null>(null);
 
   const step = getQuantityStep(unit);
   const minQuantity = step;
 
-  const handleToggle = () => {
-    const newChecked = !optimisticChecked;
-    startTransition(async () => {
-      setOptimisticChecked(newChecked);
-      await toggleShoppingItem(id, newChecked);
-    });
-  };
+  const handleToggle = () => onToggle(!isChecked);
 
   const handleIncrement = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -110,6 +107,17 @@ export function ShoppingItem({
         const result = await classifyProduct(id, productName, categoryId);
         if (!result.success) {
           setClassifyError(result.error ?? 'Nie udało się przypisać kategorii');
+          return;
+        }
+        const category = categories?.find((c) => c.id === categoryId);
+        if (category) {
+          learn({
+            id,
+            name: productName,
+            category_id: category.id,
+            category_name: category.name,
+            category_icon: category.icon,
+          });
         }
       } catch {
         setClassifyError('Wystąpił błąd przy przypisywaniu kategorii');
@@ -118,11 +126,11 @@ export function ShoppingItem({
   };
 
   // Display meta info: who added/checked and when
-  const metaPerson = optimisticChecked
+  const metaPerson = isChecked
     ? (checkedBy && memberNames[checkedBy]) || memberNames[addedBy] || ''
     : memberNames[addedBy] || '';
   const metaTime =
-    optimisticChecked && checkedAt
+    isChecked && checkedAt
       ? formatRelativeTime(checkedAt)
       : formatRelativeTime(createdAt);
   const metaInfo = metaPerson ? `${metaPerson}, ${metaTime}` : metaTime;
@@ -136,7 +144,7 @@ export function ShoppingItem({
       {/* Main row */}
       <div
         role="checkbox"
-        aria-checked={optimisticChecked}
+        aria-checked={isChecked}
         tabIndex={0}
         onClick={handleToggle}
         onKeyDown={(e) => {
@@ -150,12 +158,12 @@ export function ShoppingItem({
         {/* Checkbox */}
         <div
           className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 transition-colors duration-200 ${
-            optimisticChecked
+            isChecked
               ? 'animate-checkbox-bounce border-mint-400 bg-mint-300'
               : 'border-border bg-transparent'
           }`}
         >
-          {optimisticChecked && (
+          {isChecked && (
             <Check
               size={14}
               className="animate-check-icon text-white"
@@ -167,7 +175,7 @@ export function ShoppingItem({
         {/* Product name */}
         <span
           className={`flex-1 text-base transition-all duration-150 ${
-            optimisticChecked
+            isChecked
               ? 'text-text-disabled line-through'
               : 'text-text-primary'
           }`}
@@ -176,7 +184,7 @@ export function ShoppingItem({
         </span>
 
         {/* Quantity controls (hidden when checked) */}
-        {!optimisticChecked ? (
+        {!isChecked ? (
           <div
             className={`flex shrink-0 items-center gap-1 ${isQtyPending ? 'opacity-60' : ''}`}
             onClick={(e) => e.stopPropagation()}

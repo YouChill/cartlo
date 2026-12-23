@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import {
   Dialog,
@@ -12,7 +12,6 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { toggleShoppingItem, clearCheckedItems } from '@/app/(app)/actions';
 
 type CheckedItem = {
   id: string;
@@ -24,26 +23,24 @@ type CheckedItem = {
 type CheckedSectionProps = {
   items: CheckedItem[];
   memberNames: Record<string, string>;
+  onUncheck: (itemId: string) => void;
+  onClear: () => void;
 };
 
-export function CheckedSection({ items, memberNames }: CheckedSectionProps) {
+export function CheckedSection({
+  items,
+  memberNames,
+  onUncheck,
+  onClear,
+}: CheckedSectionProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [isPending, startTransition] = useTransition();
 
   if (items.length === 0) return null;
 
-  const handleUncheck = (itemId: string) => {
-    startTransition(async () => {
-      await toggleShoppingItem(itemId, false);
-    });
-  };
-
   const handleClearAll = () => {
-    startTransition(async () => {
-      await clearCheckedItems();
-      setDialogOpen(false);
-    });
+    setDialogOpen(false);
+    onClear();
   };
 
   return (
@@ -86,16 +83,14 @@ export function CheckedSection({ items, memberNames }: CheckedSectionProps) {
                   role="checkbox"
                   aria-checked={true}
                   tabIndex={0}
-                  onClick={() => handleUncheck(item.id)}
+                  onClick={() => onUncheck(item.id)}
                   onKeyDown={(e) => {
                     if (e.key === ' ' || e.key === 'Enter') {
                       e.preventDefault();
-                      handleUncheck(item.id);
+                      onUncheck(item.id);
                     }
                   }}
-                  className={`flex min-h-[44px] cursor-pointer select-none items-center gap-3 border-b border-border-light px-4 py-2.5 last:border-b-0 ${
-                    isPending ? 'opacity-70' : ''
-                  }`}
+                  className="flex min-h-[44px] cursor-pointer select-none items-center gap-3 border-b border-border-light px-4 py-2.5 last:border-b-0"
                 >
                   {/* Checked checkbox */}
                   <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 border-mint-400 bg-mint-300">
@@ -144,12 +139,8 @@ export function CheckedSection({ items, memberNames }: CheckedSectionProps) {
                   >
                     Anuluj
                   </Button>
-                  <Button
-                    variant="destructive"
-                    onClick={handleClearAll}
-                    disabled={isPending}
-                  >
-                    {isPending ? 'Usuwanie...' : 'Usuń'}
+                  <Button variant="destructive" onClick={handleClearAll}>
+                    Usuń
                   </Button>
                 </DialogFooter>
               </DialogContent>

@@ -6,7 +6,7 @@ Rodzinna lista zakupow jako PWA — wspoldzielona w czasie rzeczywistym, z intel
 
 - **Wspolna lista zakupow** — wspoldzielona miedzy czlonkami rodziny z synchronizacja w czasie rzeczywistym (Pusher)
 - **Inteligentna kategoryzacja** — nowe produkty sa automatycznie klasyfikowane na podstawie podobienstwa semantycznego (pgvector + OpenAI Embeddings)
-- **Autouzupelnianie** — wyszukiwanie produktow z podpowiedziami, sortowane wg popularnosci, uzupelniane wyszukiwaniem semantycznym
+- **Autouzupelnianie** — podpowiedzi liczone w przegladarce z pobranego raz katalogu produktow (bez rozrozniania polskich znakow, sortowane wg popularnosci), uzupelniane wyszukiwaniem semantycznym
 - **Szablony list** — zapisywanie i ponowne uzycie list zakupow z drag & drop, ilosciami i jednostkami
 - **Zarzadzanie rodzina** — kody zaproszen, zaproszenia email
 - **Resetowanie hasla** — link „Nie pamietasz hasla?” na ekranie logowania wysyla jednorazowy link (wazny 1h) na email; po ustawieniu nowego hasla uzytkownik jest od razu zalogowany, a na jego adres trafia powiadomienie o zmianie hasla
@@ -81,9 +81,13 @@ Aplikacja wystawia REST API pozwalajace zewnetrznemu agentowi (np. asystentowi A
 
 System wykorzystuje embeddingi wektorowe (OpenAI + pgvector) do automatycznej klasyfikacji produktow:
 
-1. **Dodawanie produktu** — jezeli produkt nie istnieje w bazie, system generuje embedding nazwy i szuka semantycznie podobnych produktow. Jesli znajdzie (cosine similarity > 0.8), przypisuje kategorie najblizszego sasiada.
+1. **Dodawanie produktu** — jezeli produkt nie istnieje w bazie, system generuje embedding nazwy i szuka semantycznie podobnych produktow. Jesli znajdzie (cosine similarity > 0.8), przypisuje kategorie najblizszego sasiada. W aplikacji dzieje sie to w tle: pozycja trafia na liste od razu, a kategoria dochodzi chwile pozniej.
 2. **Reczna klasyfikacja** — gdy uzytkownik recznie przypisze kategorie, system zapisuje embedding produktu. Przyszle podobne produkty beda auto-kategoryzowane.
-3. **Wyszukiwanie** — gdy standardowe wyszukiwanie (ILIKE) zwraca malo wynikow, system uzupelnia je wyszukiwaniem semantycznym.
+3. **Wyszukiwanie** — gdy wyszukiwanie w katalogu zwraca malo wynikow, system uzupelnia je wyszukiwaniem semantycznym.
+
+### Region
+
+Funkcje Vercel dzialaja w `fra1` (`vercel.json`), bo baza Neon jest we Frankfurcie. Po przeniesieniu bazy zmien tez region — kazde zapytanie to osobna podroz do bazy.
 
 ### Seedowanie embeddingów
 

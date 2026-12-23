@@ -49,6 +49,7 @@ export default async function ListPage() {
       categories={serializedCategories}
       memberNames={memberNames}
       familyId={profile.familyId}
+      currentUserId={userId}
     />
   );
 }

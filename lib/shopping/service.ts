@@ -1,13 +1,13 @@
-import { eq, and, or, isNull, ilike, asc, sql, inArray } from 'drizzle-orm';
+import { after } from 'next/server';
+import { eq, and, or, isNull, asc, desc, sql, inArray } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { shoppingItems, categories, products, profiles } from '@/lib/db/schema';
-import { notifyListUpdate } from '@/lib/pusher/server';
+import { notifyListUpdate, sendListUpdate } from '@/lib/pusher/server';
 import { removeDiacritics } from '@/lib/utils';
 import {
   generateEmbedding,
   findSimilarProducts,
   saveProductEmbedding,
-  upsertProductEmbedding,
   isEmbeddingConfigured,
 } from '@/lib/embeddings';
 
@@ -132,10 +132,64 @@ export type AddItemResult =
   | { ok: false; error: 'duplicate'; itemId: string };
 
 /**
+ * Add an unknown product to the family's catalog, inheriting the category of
+ * its nearest semantic neighbour. Slow (OpenAI round trip) and best effort:
+ * failures are logged, never thrown. Returns the detected category.
+ */
+async function learnProduct(
+  name: string,
+  familyId: string,
+): Promise<string | null> {
+  let categoryId: string | null = null;
+  let embedding: number[] | null = null;
+
+  if (isEmbeddingConfigured()) {
+    try {
+      embedding = await generateEmbedding(name);
+      const [similar] = await findSimilarProducts(embedding, familyId, {
+        threshold: 0.8,
+        limit: 1,
+        requireCategory: true,
+      });
+      categoryId = similar?.categoryId ?? null;
+    } catch (err) {
+      console.error('[learnProduct] Embedding lookup failed:', err);
+    }
+  }
+
+  try {
+    const [product] = await db
+      .insert(products)
+      .values({ name, categoryId, familyId, usageCount: 1 })
+      .onConflictDoUpdate({
+        target: [products.name, products.familyId],
+        set: {
+          // A category picked by hand in the meantime wins over the guess.
+          categoryId: sql`COALESCE(${products.categoryId}, excluded.category_id)`,
+          usageCount: sql`${products.usageCount} + 1`,
+        },
+      })
+      .returning({ id: products.id });
+
+    if (embedding && product) {
+      await saveProductEmbedding(product.id, embedding);
+    }
+  } catch (err) {
+    console.error('[learnProduct] Saving product failed:', err);
+  }
+
+  return categoryId;
+}
+
+/**
  * Add a single item to the family's list. When `categoryId` is undefined the
  * category is auto-detected from the products table (exact match first, then
  * semantic search via embeddings), teaching the products table as a side
- * effect — same behavior the in-app "add product" flow has always had.
+ * effect.
+ *
+ * With `deferLearning` an unknown product is inserted uncategorized right away
+ * and the slow semantic part runs after the response; the category then
+ * arrives through a realtime update.
  */
 export async function addShoppingItem(params: {
   familyId: string;
@@ -144,126 +198,100 @@ export async function addShoppingItem(params: {
   quantity?: number;
   unit?: string;
   categoryId?: string | null;
+  /** Client-generated id, so the UI can act on the item before we respond. */
+  id?: string;
+  deferLearning?: boolean;
 }): Promise<AddItemResult> {
   const { familyId, profileId } = params;
   const trimmed = params.productName.trim();
+  const autoDetect = params.categoryId === undefined;
 
-  // Check for duplicates on active list
-  const existing = await db
-    .select({ id: shoppingItems.id })
-    .from(shoppingItems)
-    .where(
-      and(
-        eq(shoppingItems.familyId, familyId),
-        eq(shoppingItems.isChecked, false),
-        ilike(shoppingItems.productName, trimmed),
-      ),
-    )
-    .limit(1);
+  const [existing, known] = await Promise.all([
+    // Duplicates on the active list
+    db
+      .select({ id: shoppingItems.id })
+      .from(shoppingItems)
+      .where(
+        and(
+          eq(shoppingItems.familyId, familyId),
+          eq(shoppingItems.isChecked, false),
+          sql`lower(${shoppingItems.productName}) = lower(${trimmed})`,
+        ),
+      )
+      .limit(1),
+    autoDetect
+      ? db
+          .select({ id: products.id, categoryId: products.categoryId })
+          .from(products)
+          .where(
+            and(
+              sql`lower(${products.name}) = lower(${trimmed})`,
+              or(isNull(products.familyId), eq(products.familyId, familyId)),
+            ),
+          )
+          // The family's own override beats the global product
+          .orderBy(
+            desc(sql`${products.familyId} IS NOT NULL`),
+            desc(products.usageCount),
+          )
+          .limit(1)
+      : [],
+  ]);
 
   if (existing.length > 0) {
     return { ok: false, error: 'duplicate', itemId: existing[0].id };
   }
 
-  // Determine category: use known category if provided, otherwise auto-detect
-  let categoryId: string | null = params.categoryId ?? null;
+  const knownProduct = known.at(0);
+  const isUnknown = autoDetect && !knownProduct;
 
-  if (params.categoryId === undefined) {
-    const [knownProduct] = await db
-      .select({
-        id: products.id,
-        categoryId: products.categoryId,
-        usageCount: products.usageCount,
-      })
-      .from(products)
-      .where(
-        and(
-          ilike(products.name, trimmed),
-          or(isNull(products.familyId), eq(products.familyId, familyId)),
-        ),
-      )
-      .limit(1);
-
-    if (knownProduct) {
-      categoryId = knownProduct.categoryId;
-      // Atomic increment — avoids the lost-update race of read-then-write.
-      await db
-        .update(products)
-        .set({ usageCount: sql`${products.usageCount} + 1` })
-        .where(eq(products.id, knownProduct.id));
-    } else {
-      // Product not found by exact match — try semantic search via embeddings
-      let embeddingCategoryId: string | null = null;
-      let productEmbedding: number[] | null = null;
-
-      if (isEmbeddingConfigured()) {
-        try {
-          productEmbedding = await generateEmbedding(trimmed);
-          const similar = await findSimilarProducts(
-            productEmbedding,
-            familyId,
-            {
-              threshold: 0.8,
-              limit: 1,
-              requireCategory: true,
-            },
-          );
-
-          if (similar.length > 0 && similar[0].categoryId) {
-            embeddingCategoryId = similar[0].categoryId;
-          }
-        } catch (err) {
-          console.error('[addShoppingItem] Embedding generation failed:', err);
-        }
-      }
-
-      categoryId = embeddingCategoryId;
-
-      // Add as new product (with embedding if available)
-      try {
-        const [newProduct] = await db
-          .insert(products)
-          .values({
-            name: trimmed,
-            categoryId,
-            familyId,
-            usageCount: 1,
-          })
-          .onConflictDoUpdate({
-            target: [products.name, products.familyId],
-            set: { categoryId, usageCount: sql`${products.usageCount} + 1` },
-          })
-          .returning({ id: products.id });
-
-        // Save embedding for the new product (non-blocking)
-        if (isEmbeddingConfigured() && newProduct) {
-          if (productEmbedding) {
-            saveProductEmbedding(newProduct.id, productEmbedding).catch(
-              () => {},
-            );
-          } else {
-            upsertProductEmbedding(newProduct.id, trimmed).catch(() => {});
-          }
-        }
-      } catch {
-        // Product upsert failed — continue with shopping item insertion
-      }
-    }
+  let categoryId = params.categoryId ?? knownProduct?.categoryId ?? null;
+  if (isUnknown && !params.deferLearning) {
+    categoryId = await learnProduct(trimmed, familyId);
   }
 
-  const [item] = await db
-    .insert(shoppingItems)
-    .values({
-      familyId,
-      productName: trimmed,
-      categoryId,
-      quantity: (params.quantity ?? 1).toString(),
-      unit: params.unit ?? 'szt',
-      addedBy: profileId,
-    })
-    .returning();
+  const [[item]] = await Promise.all([
+    db
+      .insert(shoppingItems)
+      .values({
+        id: params.id,
+        familyId,
+        productName: trimmed,
+        categoryId,
+        quantity: (params.quantity ?? 1).toString(),
+        unit: params.unit ?? 'szt',
+        addedBy: profileId,
+      })
+      .returning(),
+    // Atomic increment — avoids the lost-update race of read-then-write.
+    knownProduct
+      ? db
+          .update(products)
+          .set({ usageCount: sql`${products.usageCount} + 1` })
+          .where(eq(products.id, knownProduct.id))
+      : null,
+  ]);
 
   notifyListUpdate(familyId);
+
+  if (isUnknown && params.deferLearning) {
+    after(async () => {
+      const detected = await learnProduct(trimmed, familyId);
+      if (!detected) return;
+      await db
+        .update(shoppingItems)
+        .set({ categoryId: detected })
+        .where(
+          and(
+            eq(shoppingItems.id, item.id),
+            eq(shoppingItems.familyId, familyId),
+            isNull(shoppingItems.categoryId),
+          ),
+        );
+      await sendListUpdate(familyId);
+    });
+  }
+
   return { ok: true, item };
 }
 

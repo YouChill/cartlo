@@ -1,12 +1,18 @@
 'use client';
 
-import { useState } from 'react';
+import { useOptimistic, useState, useTransition } from 'react';
 import { ShoppingCart } from 'lucide-react';
 import { CategoryHeader } from './category-header';
 import { CategoryFilters } from './category-filters';
-import { AddProductInput } from './add-product-input';
+import { AddProductInput, type NewProduct } from './add-product-input';
 import { CheckedSection } from './checked-section';
 import { ShoppingItem } from './shopping-item';
+import { useProductCatalog } from './product-catalog-provider';
+import {
+  addProduct,
+  clearCheckedItems,
+  toggleShoppingItem,
+} from '@/app/(app)/actions';
 import { useRealtimeShoppingList } from '@/hooks/use-realtime-shopping-list';
 
 type ShoppingItemData = {
@@ -34,18 +40,75 @@ type GroupedItems = {
   items: ShoppingItemData[];
 };
 
+type ListChange =
+  | { type: 'add'; item: ShoppingItemData }
+  | { type: 'toggle'; id: string; isChecked: boolean; userId: string }
+  | { type: 'clear-checked' };
+
+type ActionResult = { success: boolean; error?: string };
+
+/** What the list will look like once the server confirms `change`. */
+function applyChange(
+  items: ShoppingItemData[],
+  change: ListChange,
+): ShoppingItemData[] {
+  switch (change.type) {
+    case 'add': {
+      // Already confirmed by a refresh while the change was still pending
+      if (items.some((i) => i.id === change.item.id)) return items;
+      // Same (code point) order as the server's ORDER BY product_name
+      const at = items.findIndex(
+        (i) => i.product_name > change.item.product_name,
+      );
+      return at === -1
+        ? [...items, change.item]
+        : [...items.slice(0, at), change.item, ...items.slice(at)];
+    }
+    case 'toggle':
+      return items.map((i) =>
+        i.id === change.id
+          ? {
+              ...i,
+              is_checked: change.isChecked,
+              checked_by: change.isChecked ? change.userId : null,
+            }
+          : i,
+      );
+    case 'clear-checked':
+      return items.filter((i) => !i.is_checked);
+  }
+}
+
+/** A server action that never rejects: network errors become a result. */
+async function settle(action: Promise<ActionResult>): Promise<ActionResult> {
+  try {
+    return await action;
+  } catch {
+    return { success: false, error: 'Brak połączenia. Spróbuj ponownie.' };
+  }
+}
+
 export function ShoppingList({
-  items,
+  items: serverItems,
   categories,
   memberNames,
   familyId,
+  currentUserId,
 }: {
   items: ShoppingItemData[];
   categories: Category[];
   memberNames: Record<string, string>;
   familyId: string;
+  currentUserId: string;
 }) {
   useRealtimeShoppingList(familyId);
+  const { learn } = useProductCatalog();
+
+  // Changes show up immediately and are rolled back by React if the server
+  // rejects them (the optimistic layer disappears when the transition ends).
+  const [items, applyOptimistic] = useOptimistic(serverItems, applyChange);
+  const [, startTransition] = useTransition();
+  const [listError, setListError] = useState<string | null>(null);
 
   const [activeFilter, setActiveFilter] = useState<string | null | 'all'>(
     'all',
@@ -55,14 +118,95 @@ export function ShoppingList({
   const activeItems = items.filter((item) => !item.is_checked);
   const checkedItems = items.filter((item) => item.is_checked);
 
+  const handleAdd = (product: NewProduct): Promise<ActionResult> => {
+    const key = product.name.toLowerCase();
+    if (activeItems.some((i) => i.product_name.toLowerCase() === key)) {
+      return Promise.resolve({
+        success: false,
+        error: 'Ten produkt już jest na liście',
+      });
+    }
+
+    const id = crypto.randomUUID();
+    return new Promise((resolve) => {
+      startTransition(async () => {
+        applyOptimistic({
+          type: 'add',
+          item: {
+            id,
+            product_name: product.name,
+            category_id: product.category?.id ?? null,
+            quantity: product.quantity.toString(),
+            unit: product.unit,
+            is_checked: false,
+            added_by: currentUserId,
+            checked_by: null,
+            checked_at: null,
+            created_at: new Date().toISOString(),
+          },
+        });
+        const result = await settle(
+          addProduct(product.name, product.quantity, product.unit, id),
+        );
+        if (result.success) {
+          learn({
+            id,
+            name: product.name,
+            category_id: product.category?.id ?? null,
+            category_name: product.category?.name ?? null,
+            category_icon: product.category?.icon ?? null,
+          });
+        }
+        resolve(result);
+      });
+    });
+  };
+
+  const runOptimistic = (
+    change: ListChange,
+    action: () => Promise<ActionResult>,
+  ) => {
+    setListError(null);
+    startTransition(async () => {
+      applyOptimistic(change);
+      const result = await settle(action());
+      if (!result.success) setListError(result.error ?? 'Wystąpił błąd');
+    });
+  };
+
+  const handleToggle = (id: string, isChecked: boolean) =>
+    runOptimistic(
+      { type: 'toggle', id, isChecked, userId: currentUserId },
+      () => toggleShoppingItem(id, isChecked),
+    );
+
+  const handleClearChecked = () =>
+    runOptimistic({ type: 'clear-checked' }, clearCheckedItems);
+
+  const errorBanner = listError && (
+    <p role="alert" className="px-5 pb-2 text-xs text-error-text">
+      {listError}
+    </p>
+  );
+
+  const checkedSection = (
+    <CheckedSection
+      items={checkedItems}
+      memberNames={memberNames}
+      onUncheck={(id) => handleToggle(id, false)}
+      onClear={handleClearChecked}
+    />
+  );
+
   if (activeItems.length === 0) {
     return (
       <div className="pb-4">
         <div className="sticky top-0 z-20 bg-background/85 backdrop-blur-[12px]">
-          <AddProductInput />
+          <AddProductInput onAdd={handleAdd} />
+          {errorBanner}
         </div>
         <EmptyState />
-        <CheckedSection items={checkedItems} memberNames={memberNames} />
+        {checkedSection}
       </div>
     );
   }
@@ -94,7 +238,8 @@ export function ShoppingList({
   return (
     <div className="pb-4">
       <div className="sticky top-0 z-20 bg-background/85 backdrop-blur-[12px]">
-        <AddProductInput />
+        <AddProductInput onAdd={handleAdd} />
+        {errorBanner}
         <CategoryFilters
           categories={categoryChips}
           activeFilter={activeFilter}
@@ -140,6 +285,7 @@ export function ShoppingList({
                     createdAt={item.created_at}
                     memberNames={memberNames}
                     isUncategorized={isUncategorized}
+                    onToggle={(checked) => handleToggle(item.id, checked)}
                     categories={
                       isUncategorized
                         ? categories.map((c) => ({
@@ -157,7 +303,7 @@ export function ShoppingList({
         })
       )}
 
-      <CheckedSection items={checkedItems} memberNames={memberNames} />
+      {checkedSection}
     </div>
   );
 }
