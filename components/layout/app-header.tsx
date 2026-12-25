@@ -9,8 +9,15 @@ const PAGE_TITLES: Record<string, string> = {
   '/settings': 'Ustawienia',
 };
 
-export function AppHeader({ displayName }: { displayName: string }) {
-  const pathname = usePathname();
+export function AppHeader({
+  user,
+  pathname: override,
+}: {
+  user: React.ReactNode;
+  pathname?: string;
+}) {
+  const routerPathname = usePathname();
+  const pathname = override ?? routerPathname;
   const title = PAGE_TITLES[pathname] ?? 'Cartlo';
 
   return (
@@ -18,14 +25,7 @@ export function AppHeader({ displayName }: { displayName: string }) {
       <h1 className="text-lg font-bold text-text-primary lg:text-2xl">
         {title}
       </h1>
-      <div className="flex items-center gap-2">
-        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-mint-100 text-xs font-bold text-mint-600">
-          {displayName.charAt(0).toUpperCase()}
-        </div>
-        <span className="hidden text-sm font-semibold text-text-primary sm:inline">
-          {displayName}
-        </span>
-      </div>
+      {user}
     </header>
   );
 }

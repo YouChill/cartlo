@@ -1,6 +1,6 @@
 'use client';
 
-import { useOptimistic, useState, useTransition } from 'react';
+import { useEffect, useOptimistic, useState, useTransition } from 'react';
 import { ShoppingCart } from 'lucide-react';
 import { CategoryHeader } from './category-header';
 import { CategoryFilters } from './category-filters';
@@ -13,6 +13,7 @@ import {
   clearCheckedItems,
   toggleShoppingItem,
 } from '@/app/(app)/actions';
+import { saveListSnapshot } from '@/lib/shopping/list-snapshot';
 import { useRealtimeShoppingList } from '@/hooks/use-realtime-shopping-list';
 
 type ShoppingItemData = {
@@ -33,6 +34,15 @@ type Category = {
   name: string;
   icon: string;
   sort_order: number;
+};
+
+/** Everything needed to draw the list; also what is kept on the device. */
+export type ShoppingListData = {
+  items: ShoppingItemData[];
+  categories: Category[];
+  memberNames: Record<string, string>;
+  familyId: string;
+  currentUserId: string;
 };
 
 type GroupedItems = {
@@ -94,14 +104,24 @@ export function ShoppingList({
   memberNames,
   familyId,
   currentUserId,
-}: {
-  items: ShoppingItemData[];
-  categories: Category[];
-  memberNames: Record<string, string>;
-  familyId: string;
-  currentUserId: string;
+  preview = false,
+}: ShoppingListData & {
+  /** Drawn from the device's copy: no realtime, nothing written back. */
+  preview?: boolean;
 }) {
-  useRealtimeShoppingList(familyId);
+  useRealtimeShoppingList(preview ? null : familyId);
+
+  useEffect(() => {
+    if (preview) return;
+    saveListSnapshot({
+      items: serverItems,
+      categories,
+      memberNames,
+      familyId,
+      currentUserId,
+    });
+  }, [preview, serverItems, categories, memberNames, familyId, currentUserId]);
+
   const { learn } = useProductCatalog();
 
   // Changes show up immediately and are rolled back by React if the server
