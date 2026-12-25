@@ -30,8 +30,11 @@ const CatalogContext = createContext<CatalogContextValue | null>(null);
  * accounts.
  */
 export function ProductCatalogProvider({
+  paused = false,
   children,
 }: {
+  /** Never fetch — for previews that will be replaced by the live app. */
+  paused?: boolean;
   children: React.ReactNode;
 }) {
   const [products, setProducts] = useState<CatalogProduct[]>([]);
@@ -40,7 +43,7 @@ export function ProductCatalogProvider({
   const fetchedAtRef = useRef(0);
 
   const refresh = useCallback(async () => {
-    if (inFlightRef.current) return;
+    if (paused || inFlightRef.current) return;
     inFlightRef.current = true;
     // A reload keeps the old catalog usable; only the first load is "loading".
     setStatus((prev) => (prev === 'ready' ? prev : 'loading'));
@@ -57,7 +60,7 @@ export function ProductCatalogProvider({
     } finally {
       inFlightRef.current = false;
     }
-  }, []);
+  }, [paused]);
 
   const learn = useCallback<CatalogContextValue['learn']>((product) => {
     const key = product.name.toLowerCase();

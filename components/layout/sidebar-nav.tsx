@@ -13,8 +13,9 @@ const ICON_MAP = {
   LayoutTemplate,
 } as const;
 
-export function SidebarNav() {
-  const pathname = usePathname();
+export function SidebarNav({ pathname: override }: { pathname?: string }) {
+  const routerPathname = usePathname();
+  const pathname = override ?? routerPathname;
 
   return (
     <aside className="hidden lg:flex lg:w-60 lg:flex-col lg:border-r lg:border-border lg:bg-surface">

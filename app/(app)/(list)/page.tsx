@@ -1,8 +1,6 @@
 import { redirect } from 'next/navigation';
-import { eq } from 'drizzle-orm';
 import { getCurrentUserId } from '@/lib/auth';
-import { db } from '@/lib/db';
-import { profiles } from '@/lib/db/schema';
+import { getUserProfile } from '@/lib/profile';
 import { getShoppingList } from '@/lib/shopping/service';
 import { ShoppingList } from '@/components/shopping/shopping-list';
 
@@ -10,12 +8,7 @@ export default async function ListPage() {
   const userId = await getCurrentUserId();
   if (!userId) redirect('/login');
 
-  const [profile] = await db
-    .select({ familyId: profiles.familyId })
-    .from(profiles)
-    .where(eq(profiles.id, userId))
-    .limit(1);
-
+  const profile = await getUserProfile(userId);
   if (!profile?.familyId) redirect('/onboarding');
 
   const { items, categories, memberNames } = await getShoppingList(

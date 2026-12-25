@@ -4,7 +4,9 @@ import { NextResponse } from 'next/server';
 // Routes accessible without authentication
 // /api/v1 is the agent API — it enforces its own Bearer key auth and must
 // return 401 JSON instead of redirecting to /login
+// /shell is a static page without user data, cached by the service worker
 const PUBLIC_ROUTES = [
+  '/shell',
   '/login',
   '/forgot-password',
   '/reset-password',

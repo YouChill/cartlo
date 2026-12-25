@@ -1,3 +1,4 @@
+import { ClearListSnapshot } from '@/components/clear-list-snapshot';
 import { LoginForm } from './login-form';
 
 export const metadata = {
@@ -13,6 +14,7 @@ export default async function LoginPage({ searchParams }: Props) {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[var(--background)] px-4">
+      <ClearListSnapshot />
       <div className="w-full max-w-sm">
         <div className="mb-8 text-center">
           <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-mint-100">

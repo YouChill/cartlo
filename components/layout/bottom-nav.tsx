@@ -13,8 +13,9 @@ const ICON_MAP = {
   LayoutTemplate,
 } as const;
 
-export function BottomNav() {
-  const pathname = usePathname();
+export function BottomNav({ pathname: override }: { pathname?: string }) {
+  const routerPathname = usePathname();
+  const pathname = override ?? routerPathname;
 
   return (
     <nav

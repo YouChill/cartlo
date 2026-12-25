@@ -14,10 +14,12 @@ const REFRESH_DEBOUNCE_MS = 250;
  *
  * Gracefully degrades to no-op if Pusher env vars are not configured.
  */
-export function useRealtimeShoppingList(familyId: string) {
+export function useRealtimeShoppingList(familyId: string | null) {
   const router = useRouter();
 
   useEffect(() => {
+    if (!familyId) return;
+
     const pusher = getPusherClient();
 
     if (!pusher) {

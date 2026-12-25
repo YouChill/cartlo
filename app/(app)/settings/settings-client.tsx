@@ -1,5 +1,6 @@
 'use client';
 
+import { clearListSnapshot } from '@/lib/shopping/list-snapshot';
 import { useActionState, useState, useTransition } from 'react';
 import { Sun, Moon, Monitor, Mail, KeyRound } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -65,6 +66,7 @@ export function SettingsClient({
 
   const handleSignOut = () => {
     startLogout(async () => {
+      clearListSnapshot();
       await signOut();
     });
   };

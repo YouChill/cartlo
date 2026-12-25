@@ -1,13 +1,16 @@
+import { Suspense } from 'react';
 import { redirect } from 'next/navigation';
-import { eq } from 'drizzle-orm';
 import { getCurrentUserId } from '@/lib/auth';
-import { db } from '@/lib/db';
-import { profiles } from '@/lib/db/schema';
-import { BottomNav } from '@/components/layout/bottom-nav';
-import { SidebarNav } from '@/components/layout/sidebar-nav';
-import { AppHeader } from '@/components/layout/app-header';
+import { getUserProfile } from '@/lib/profile';
+import { AppFrame } from '@/components/layout/app-frame';
+import { UserBadge } from '@/components/layout/user-badge';
 import { ProductCatalogProvider } from '@/components/shopping/product-catalog-provider';
 
+/**
+ * Must not await the database: everything here is streamed before the queries
+ * finish, so the app frame shows up immediately. Pages do their own
+ * onboarding redirect.
+ */
 export default async function AppLayout({
   children,
 }: {
@@ -16,34 +19,20 @@ export default async function AppLayout({
   const userId = await getCurrentUserId();
   if (!userId) redirect('/login');
 
-  const [profile] = await db
-    .select({ displayName: profiles.displayName, familyId: profiles.familyId })
-    .from(profiles)
-    .where(eq(profiles.id, userId))
-    .limit(1);
-
-  if (!profile?.familyId) redirect('/onboarding');
-
   return (
-    <div className="flex min-h-dvh w-full overflow-x-hidden bg-[var(--background)]">
-      {/* Desktop sidebar */}
-      <SidebarNav />
-
-      {/* Main content area */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <AppHeader displayName={profile.displayName} />
-
-        <main className="flex-1 pb-[calc(5rem+env(safe-area-inset-bottom,0px))] lg:pb-0">
-          <div className="mx-auto max-w-lg lg:max-w-2xl">
-            <ProductCatalogProvider key={profile.familyId}>
-              {children}
-            </ProductCatalogProvider>
-          </div>
-        </main>
-      </div>
-
-      {/* Mobile bottom nav */}
-      <BottomNav />
-    </div>
+    <AppFrame
+      user={
+        <Suspense fallback={<UserBadge />}>
+          <CurrentUser userId={userId} />
+        </Suspense>
+      }
+    >
+      <ProductCatalogProvider key={userId}>{children}</ProductCatalogProvider>
+    </AppFrame>
   );
+}
+
+async function CurrentUser({ userId }: { userId: string }) {
+  const profile = await getUserProfile(userId);
+  return <UserBadge displayName={profile?.displayName} />;
 }

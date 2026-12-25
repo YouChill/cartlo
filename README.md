@@ -10,7 +10,7 @@ Rodzinna lista zakupow jako PWA — wspoldzielona w czasie rzeczywistym, z intel
 - **Szablony list** — zapisywanie i ponowne uzycie list zakupow z drag & drop, ilosciami i jednostkami
 - **Zarzadzanie rodzina** — kody zaproszen, zaproszenia email
 - **Resetowanie hasla** — link „Nie pamietasz hasla?” na ekranie logowania wysyla jednorazowy link (wazny 1h) na email; po ustawieniu nowego hasla uzytkownik jest od razu zalogowany, a na jego adres trafia powiadomienie o zmianie hasla
-- **PWA** — instalowalna aplikacja z Service Workerem
+- **PWA** — instalowalna aplikacja z Service Workerem; otwiera sie od razu, takze bez zasiegu, z ostatnia lista zapisana na urzadzeniu (tylko do odczytu, kasowana przy wylogowaniu)
 - **Tryb ciemny** — automatyczny i reczny
 
 ## Stack technologiczny
