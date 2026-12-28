@@ -1,8 +1,12 @@
 import { after } from 'next/server';
-import { eq, and, or, isNull, asc, desc, sql, inArray } from 'drizzle-orm';
+import { eq, and, or, isNull, asc, sql, inArray } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { shoppingItems, categories, products, profiles } from '@/lib/db/schema';
 import { notifyListUpdate, sendListUpdate } from '@/lib/pusher/server';
+import {
+  familyProductFirst,
+  findKnownProduct,
+} from '@/lib/shopping/family-products';
 import { rateLimit } from '@/lib/rate-limit';
 import { removeDiacritics } from '@/lib/utils';
 import {
@@ -210,7 +214,7 @@ export async function addShoppingItem(params: {
   const trimmed = params.productName.trim();
   const autoDetect = params.categoryId === undefined;
 
-  const [existing, known] = await Promise.all([
+  const [existing, knownProduct] = await Promise.all([
     // Duplicates on the active list
     db
       .select({ id: shoppingItems.id })
@@ -223,30 +227,13 @@ export async function addShoppingItem(params: {
         ),
       )
       .limit(1),
-    autoDetect
-      ? db
-          .select({ id: products.id, categoryId: products.categoryId })
-          .from(products)
-          .where(
-            and(
-              sql`lower(${products.name}) = lower(${trimmed})`,
-              or(isNull(products.familyId), eq(products.familyId, familyId)),
-            ),
-          )
-          // The family's own override beats the global product
-          .orderBy(
-            desc(sql`${products.familyId} IS NOT NULL`),
-            desc(products.usageCount),
-          )
-          .limit(1)
-      : [],
+    autoDetect ? findKnownProduct(familyId, trimmed) : null,
   ]);
 
   if (existing.length > 0) {
     return { ok: false, error: 'duplicate', itemId: existing[0].id };
   }
 
-  const knownProduct = known.at(0);
   const isUnknown = autoDetect && !knownProduct;
 
   let categoryId = params.categoryId ?? knownProduct?.categoryId ?? null;
@@ -417,10 +404,10 @@ export async function bulkAddShoppingItems(params: {
           ),
           or(isNull(products.familyId), eq(products.familyId, familyId)),
         ),
-      );
+      )
+      .orderBy(...familyProductFirst);
     knownProducts.forEach((p) => {
-      // Family-specific products override global ones on name collisions;
-      // either way any match beats "no category"
+      // The first match wins; any match beats "no category"
       productCategoryByName[p.name.toLowerCase()] ??= p.categoryId;
     });
   }

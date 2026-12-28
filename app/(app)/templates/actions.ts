@@ -1,7 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { eq, and, asc, desc, or, isNull, ilike, inArray } from 'drizzle-orm';
+import { eq, and, asc, desc, or, isNull, inArray } from 'drizzle-orm';
 import { getCurrentUserId } from '@/lib/auth';
 import { db } from '@/lib/db';
 import {
@@ -9,11 +9,11 @@ import {
   templates,
   templateItems,
   shoppingItems,
-  products,
   categories,
 } from '@/lib/db/schema';
 import { isCategoryVisibleToFamily } from '@/lib/db/scope';
 import { notifyListUpdate } from '@/lib/pusher/server';
+import { findKnownProduct } from '@/lib/shopping/family-products';
 import { removeDiacritics } from '@/lib/utils';
 
 // ---------------------------------------------------------------------------
@@ -425,19 +425,7 @@ export async function addTemplateItem(
   let categoryIcon: string | null = null;
 
   if (categoryId === undefined) {
-    const [knownProduct] = await db
-      .select({ categoryId: products.categoryId })
-      .from(products)
-      .where(
-        and(
-          ilike(products.name, trimmed),
-          or(
-            isNull(products.familyId),
-            eq(products.familyId, profile.familyId),
-          ),
-        ),
-      )
-      .limit(1);
+    const knownProduct = await findKnownProduct(profile.familyId, trimmed);
     resolvedCategoryId = knownProduct?.categoryId ?? null;
   } else if (
     resolvedCategoryId &&
@@ -566,19 +554,7 @@ export async function updateTemplateItem(
 
     // Auto-resolve category if not explicitly provided
     if (data.categoryId === undefined) {
-      const [knownProduct] = await db
-        .select({ categoryId: products.categoryId })
-        .from(products)
-        .where(
-          and(
-            ilike(products.name, trimmed),
-            or(
-              isNull(products.familyId),
-              eq(products.familyId, profile.familyId),
-            ),
-          ),
-        )
-        .limit(1);
+      const knownProduct = await findKnownProduct(profile.familyId, trimmed);
       updateSet.categoryId = knownProduct?.categoryId ?? null;
     }
   }

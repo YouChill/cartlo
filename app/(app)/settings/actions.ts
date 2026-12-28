@@ -5,7 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
 import { after } from 'next/server';
 import { randomBytes } from 'crypto';
-import { eq, and, or, isNull, ilike, desc, inArray } from 'drizzle-orm';
+import { eq, and, or, isNull, ilike, desc, inArray, sql } from 'drizzle-orm';
 import bcrypt from 'bcryptjs';
 import {
   signIn,
@@ -37,6 +37,8 @@ import {
   isSchemaOutOfDateError,
   setPassword,
 } from '@/lib/password-reset';
+import { notifyListUpdate } from '@/lib/pusher/server';
+import { setFamilyProductCategory } from '@/lib/shopping/family-products';
 import { RATE_LIMIT_MESSAGE, clientIp, rateLimit } from '@/lib/rate-limit';
 
 // ---------------------------------------------------------------------------
@@ -539,7 +541,6 @@ export async function updateProductCategory(
       .select({
         id: products.id,
         name: products.name,
-        familyId: products.familyId,
       })
       .from(products)
       .where(
@@ -555,27 +556,11 @@ export async function updateProductCategory(
 
     if (!product) return { success: false, error: 'Nie znaleziono produktu' };
 
-    // Only allow editing family products (not global seed products)
-    // If global, create a family-specific override
-    if (product.familyId === null) {
-      await db
-        .insert(products)
-        .values({
-          name: product.name,
-          categoryId,
-          familyId: profile.familyId,
-          usageCount: 0,
-        })
-        .onConflictDoUpdate({
-          target: [products.name, products.familyId],
-          set: { categoryId },
-        });
-    } else {
-      await db
-        .update(products)
-        .set({ categoryId })
-        .where(eq(products.id, productId));
-    }
+    await setFamilyProductCategory({
+      familyId: profile.familyId,
+      name: product.name,
+      categoryId,
+    });
 
     // Also update any active shopping items with this product name
     await db
@@ -584,9 +569,10 @@ export async function updateProductCategory(
       .where(
         and(
           eq(shoppingItems.familyId, profile.familyId),
-          ilike(shoppingItems.productName, product.name),
+          sql`lower(${shoppingItems.productName}) = lower(${product.name})`,
         ),
       );
+    notifyListUpdate(profile.familyId);
 
     revalidatePath('/');
     revalidatePath('/settings');
