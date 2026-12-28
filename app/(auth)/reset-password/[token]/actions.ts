@@ -1,9 +1,10 @@
 'use server';
 
+import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import bcrypt from 'bcryptjs';
 import { eq } from 'drizzle-orm';
-import { signIn } from '@/lib/auth';
+import { clearLoginLimits, signIn } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { profiles } from '@/lib/db/schema';
 import { sendPasswordChangedEmail } from '@/lib/email/password-changed';
@@ -13,6 +14,7 @@ import {
   findValidResetToken,
   isSchemaOutOfDateError,
 } from '@/lib/password-reset';
+import { clientIp } from '@/lib/rate-limit';
 
 export type ResetPasswordState = {
   error: string | null;
@@ -67,6 +69,9 @@ export async function resetPassword(
 
   // Security notification — best effort, never blocks the flow.
   await sendPasswordChangedEmail(valid.email);
+
+  // Failed guesses at the old password must not block the new one.
+  await clearLoginLimits(valid.email, clientIp(await headers()));
 
   // Sign the user in straight away so they land in the app, not on the login
   // form. If that fails for any reason, fall back to logging in manually.

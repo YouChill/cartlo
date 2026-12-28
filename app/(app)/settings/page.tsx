@@ -16,7 +16,12 @@ export const metadata = {
   title: 'Ustawienia — Cartlo',
 };
 
-export default async function SettingsPage() {
+type Props = {
+  searchParams: Promise<{ password?: string }>;
+};
+
+export default async function SettingsPage({ searchParams }: Props) {
+  const { password } = await searchParams;
   const userId = await getCurrentUserId();
   if (!userId) redirect('/login');
 
@@ -75,6 +80,7 @@ export default async function SettingsPage() {
   return (
     <>
       <SettingsClient
+        passwordChanged={password === 'changed'}
         displayName={profile.displayName}
         email={user.email}
         inviteCode={family?.inviteCode ?? ''}

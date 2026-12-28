@@ -8,6 +8,7 @@ import { db } from '@/lib/db';
 import { profiles, shoppingItems, products } from '@/lib/db/schema';
 import { isCategoryVisibleToFamily } from '@/lib/db/scope';
 import { notifyListUpdate } from '@/lib/pusher/server';
+import { rateLimit } from '@/lib/rate-limit';
 import { addShoppingItem, updateShoppingItem } from '@/lib/shopping/service';
 import {
   isEmbeddingConfigured,
@@ -174,11 +175,13 @@ export async function classifyProduct(
 
     // Generate/refresh embedding for this product (non-blocking)
     if (isEmbeddingConfigured() && upserted) {
-      after(() =>
-        upsertProductEmbedding(upserted.id, productName).catch((err) =>
+      const familyId = profile.familyId;
+      after(async () => {
+        if (!(await rateLimit('learnProduct', familyId)).ok) return;
+        await upsertProductEmbedding(upserted.id, productName).catch((err) =>
           console.error('[classifyProduct] Embedding failed:', err),
-        ),
-      );
+        );
+      });
     }
   } catch {
     // Product teaching failed — the shopping item was already reclassified

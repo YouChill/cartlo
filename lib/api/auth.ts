@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { eq, and, isNull } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { apiKeys } from '@/lib/db/schema';
+import { rateLimit } from '@/lib/rate-limit';
 
 export const API_KEY_PREFIX = 'cartlo_sk_';
 
@@ -64,6 +65,18 @@ export async function authenticateApiKey(
     familyId: row.familyId,
     agentProfileId: row.agentProfileId,
   };
+}
+
+/** A 429 response when the key has used up its limit, null otherwise. */
+export async function limitApiKey(
+  ctx: ApiKeyContext,
+): Promise<NextResponse | null> {
+  const { ok, retryAfterSeconds } = await rateLimit('apiKey', ctx.keyId);
+  if (ok) return null;
+  return NextResponse.json(
+    { error: 'Too many requests' },
+    { status: 429, headers: { 'Retry-After': String(retryAfterSeconds) } },
+  );
 }
 
 export function unauthorized(): NextResponse {

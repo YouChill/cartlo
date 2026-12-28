@@ -1,5 +1,6 @@
 'use server';
 
+import { headers } from 'next/headers';
 import { eq } from 'drizzle-orm';
 import { isReservedEmailDomain } from '@/lib/auth';
 import { db } from '@/lib/db';
@@ -15,6 +16,7 @@ import {
   createPasswordResetToken,
   isSchemaOutOfDateError,
 } from '@/lib/password-reset';
+import { RATE_LIMIT_MESSAGE, clientIp, rateLimit } from '@/lib/rate-limit';
 
 export type ForgotPasswordState = {
   error: string | null;
@@ -42,6 +44,10 @@ export async function requestPasswordReset(
         'Wysyłanie emaili nie jest skonfigurowane. Skontaktuj się z administratorem.',
       success: false,
     };
+  }
+
+  if (!(await rateLimit('forgotPasswordIp', clientIp(await headers()))).ok) {
+    return { error: RATE_LIMIT_MESSAGE, success: false };
   }
 
   // From here on every path returns the same success response, so the form
@@ -74,6 +80,10 @@ export async function requestPasswordReset(
   }
   if (!token) {
     // Cooldown — an email went out moments ago; don't spam the inbox.
+    return { error: null, success: true };
+  }
+  // Counted here, so requests that send nothing don't use up the limit.
+  if (!(await rateLimit('forgotPasswordAccount', email)).ok) {
     return { error: null, success: true };
   }
 

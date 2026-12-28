@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { purgeStaleResetTokens } from '@/lib/password-reset';
+import { purgeExpiredRateLimits } from '@/lib/rate-limit';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,7 +33,8 @@ async function handle(request: NextRequest) {
   }
 
   const deleted = await purgeStaleResetTokens();
-  return NextResponse.json({ ok: true, deleted });
+  const deletedRateLimits = await purgeExpiredRateLimits();
+  return NextResponse.json({ ok: true, deleted, deletedRateLimits });
 }
 
 export async function GET(request: NextRequest) {

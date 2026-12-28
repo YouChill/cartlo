@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { authenticateApiKey, unauthorized } from '@/lib/api/auth';
+import { authenticateApiKey, limitApiKey, unauthorized } from '@/lib/api/auth';
 import { buildCategoryById, toApiItem } from '@/lib/api/serialize';
 import {
   parseJsonBody,
@@ -26,6 +26,8 @@ export async function PATCH(
 ) {
   const ctx = await authenticateApiKey(request);
   if (!ctx) return unauthorized();
+  const limited = await limitApiKey(ctx);
+  if (limited) return limited;
 
   const { id } = await params;
   // Bad UUID gets the same 404 as another family's item — no existence leak
@@ -132,6 +134,8 @@ export async function DELETE(
 ) {
   const ctx = await authenticateApiKey(request);
   if (!ctx) return unauthorized();
+  const limited = await limitApiKey(ctx);
+  if (limited) return limited;
 
   const { id } = await params;
   if (!UUID_REGEX.test(id)) return notFound();

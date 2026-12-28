@@ -2,13 +2,17 @@
 
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
+import { headers } from 'next/headers';
+import { after } from 'next/server';
 import { randomBytes } from 'crypto';
 import { eq, and, or, isNull, ilike, desc, inArray } from 'drizzle-orm';
 import bcrypt from 'bcryptjs';
 import {
+  signIn,
   signOut as authSignOut,
   getCurrentUserId,
   agentEmailFor,
+  clearLoginLimits,
 } from '@/lib/auth';
 import { db } from '@/lib/db';
 import {
@@ -28,6 +32,12 @@ import {
   sendEmail,
 } from '@/lib/email';
 import { sendPasswordChangedEmail } from '@/lib/email/password-changed';
+import {
+  SCHEMA_OUT_OF_DATE_MESSAGE,
+  isSchemaOutOfDateError,
+  setPassword,
+} from '@/lib/password-reset';
+import { RATE_LIMIT_MESSAGE, clientIp, rateLimit } from '@/lib/rate-limit';
 
 // ---------------------------------------------------------------------------
 // Sign out
@@ -74,7 +84,6 @@ export async function updateDisplayName(
 // ---------------------------------------------------------------------------
 export type ChangePasswordState = {
   error: string | null;
-  success: boolean;
 };
 
 export async function changePassword(
@@ -86,20 +95,23 @@ export async function changePassword(
   const confirmPassword = (formData.get('confirmPassword') as string) ?? '';
 
   if (!currentPassword || !newPassword || !confirmPassword) {
-    return { error: 'Wypełnij wszystkie pola.', success: false };
+    return { error: 'Wypełnij wszystkie pola.' };
   }
   if (newPassword.length < 6) {
     return {
       error: 'Nowe hasło musi mieć minimum 6 znaków.',
-      success: false,
     };
   }
   if (newPassword !== confirmPassword) {
-    return { error: 'Hasła nie są identyczne.', success: false };
+    return { error: 'Hasła nie są identyczne.' };
   }
 
   const userId = await getCurrentUserId();
   if (!userId) redirect('/login');
+
+  if (!(await rateLimit('changePassword', userId)).ok) {
+    return { error: RATE_LIMIT_MESSAGE };
+  }
 
   const [user] = await db
     .select({ email: users.email, passwordHash: users.passwordHash })
@@ -111,19 +123,40 @@ export async function changePassword(
 
   const valid = await bcrypt.compare(currentPassword, user.passwordHash);
   if (!valid) {
-    return { error: 'Obecne hasło jest nieprawidłowe.', success: false };
+    return { error: 'Obecne hasło jest nieprawidłowe.' };
   }
 
   const newHash = await bcrypt.hash(newPassword, 12);
-  await db
-    .update(users)
-    .set({ passwordHash: newHash })
-    .where(eq(users.id, userId));
+  try {
+    await setPassword(userId, newHash);
+  } catch (err) {
+    console.error('Password change error:', err);
+    return {
+      error: isSchemaOutOfDateError(err)
+        ? SCHEMA_OUT_OF_DATE_MESSAGE
+        : 'Wystąpił błąd. Spróbuj ponownie za chwilę.',
+    };
+  }
 
-  // Security notification — best effort, never blocks the change.
-  await sendPasswordChangedEmail(user.email);
+  // The change ended every session, this one included — start a new one here.
+  await clearLoginLimits(user.email, clientIp(await headers()));
+  let signedIn = false;
+  try {
+    await signIn('credentials', {
+      email: user.email,
+      password: newPassword,
+      redirect: false,
+    });
+    signedIn = true;
+  } catch (err) {
+    console.error('Sign-in after password change failed:', err);
+  }
+  // Security notification — best effort, never delays the response.
+  after(() => sendPasswordChangedEmail(user.email));
 
-  return { error: null, success: true };
+  // Redirect either way: re-rendering in place would still see the old, now
+  // invalid session cookie.
+  redirect(signedIn ? '/settings?password=changed' : '/login?reset=1');
 }
 
 // ---------------------------------------------------------------------------
@@ -179,6 +212,10 @@ export async function sendInviteEmail(
         'Wysyłanie emaili nie jest skonfigurowane. Użyj linku zaproszenia.',
       success: false,
     };
+  }
+
+  if (!(await rateLimit('inviteEmail', userId)).ok) {
+    return { error: RATE_LIMIT_MESSAGE, success: false };
   }
 
   const baseUrl = getAppBaseUrl();

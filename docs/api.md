@@ -28,7 +28,10 @@ CARTLO_API_KEY=cartlo_sk_twoj-klucz
 
 Wszystkie odpowiedzi to JSON. Błędy mają format `{ "error": "..." }` z
 odpowiednim kodem HTTP (`401` brak/zły klucz, `400` złe dane, `404` brak
-pozycji, `409` duplikat).
+pozycji, `409` duplikat, `429` za dużo żądań).
+
+Limit: 120 żądań na minutę na klucz. Po przekroczeniu nagłówek `Retry-After`
+podaje, ile sekund odczekać.
 
 | Metoda | Ścieżka | Opis |
 |---|---|---|

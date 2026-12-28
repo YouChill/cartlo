@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { authenticateApiKey, unauthorized } from '@/lib/api/auth';
+import { authenticateApiKey, limitApiKey, unauthorized } from '@/lib/api/auth';
 import { buildCategoryById, toApiItem } from '@/lib/api/serialize';
 import { getShoppingList } from '@/lib/shopping/service';
 
 export async function GET(request: NextRequest) {
   const ctx = await authenticateApiKey(request);
   if (!ctx) return unauthorized();
+  const limited = await limitApiKey(ctx);
+  if (limited) return limited;
 
   const { items, categories, memberNames } = await getShoppingList(
     ctx.familyId,

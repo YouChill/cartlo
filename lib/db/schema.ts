@@ -47,6 +47,9 @@ export const users = pgTable('users', {
   // Non-loginable accounts (e.g. synthetic API "Agent" users). When true the
   // credentials flow rejects login regardless of the stored password hash.
   loginDisabled: boolean('login_disabled').notNull().default(false),
+  // Bumped on every password change. Sessions carry the version they were
+  // issued for and are rejected once it is outdated (see lib/auth.ts).
+  sessionVersion: integer('session_version').notNull().default(0),
   createdAt: timestamp('created_at', { withTimezone: true })
     .notNull()
     .defaultNow(),
@@ -69,6 +72,17 @@ export const passwordResetTokens = pgTable(
       .defaultNow(),
   },
   (table) => [index('idx_password_reset_tokens_user_id').on(table.userId)],
+);
+
+// Fixed-window attempt counters, see lib/rate-limit.ts.
+export const rateLimits = pgTable(
+  'rate_limits',
+  {
+    key: text('key').primaryKey(),
+    count: integer('count').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [index('idx_rate_limits_expires_at').on(table.expiresAt)],
 );
 
 export const families = pgTable('families', {

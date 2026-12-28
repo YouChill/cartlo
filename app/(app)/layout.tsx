@@ -7,7 +7,8 @@ import { UserBadge } from '@/components/layout/user-badge';
 import { ProductCatalogProvider } from '@/components/shopping/product-catalog-provider';
 
 /**
- * Must not await the database: everything here is streamed before the queries
+ * Awaits only the session check (one short query, shared with the page). The
+ * rest must not wait for the database: it is streamed before the queries
  * finish, so the app frame shows up immediately. Pages do their own
  * onboarding redirect.
  */

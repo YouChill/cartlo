@@ -3,6 +3,7 @@ import { eq, and, or, isNull, asc, desc, sql, inArray } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { shoppingItems, categories, products, profiles } from '@/lib/db/schema';
 import { notifyListUpdate, sendListUpdate } from '@/lib/pusher/server';
+import { rateLimit } from '@/lib/rate-limit';
 import { removeDiacritics } from '@/lib/utils';
 import {
   generateEmbedding,
@@ -144,6 +145,9 @@ async function learnProduct(
   let embedding: number[] | null = null;
 
   if (isEmbeddingConfigured()) {
+    // Over the limit, don't save the product either: once in the catalog it
+    // counts as known and would never get a category guess again.
+    if (!(await rateLimit('learnProduct', familyId)).ok) return null;
     try {
       embedding = await generateEmbedding(name);
       const [similar] = await findSimilarProducts(embedding, familyId, {
