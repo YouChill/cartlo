@@ -144,11 +144,10 @@ async function learnProduct(
   let categoryId: string | null = null;
   let embedding: number[] | null = null;
 
-  // Over the limit the product is still saved, just without a category guess.
-  if (
-    isEmbeddingConfigured() &&
-    (await rateLimit('learnProduct', familyId)).ok
-  ) {
+  if (isEmbeddingConfigured()) {
+    // Over the limit, don't save the product either: once in the catalog it
+    // counts as known and would never get a category guess again.
+    if (!(await rateLimit('learnProduct', familyId)).ok) return null;
     try {
       embedding = await generateEmbedding(name);
       const [similar] = await findSimilarProducts(embedding, familyId, {

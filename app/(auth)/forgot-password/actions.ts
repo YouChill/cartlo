@@ -56,10 +56,6 @@ export async function requestPasswordReset(
     return { error: null, success: true };
   }
 
-  if (!(await rateLimit('forgotPasswordAccount', email)).ok) {
-    return { error: null, success: true };
-  }
-
   let token: string | null;
   try {
     const [user] = await db
@@ -84,6 +80,10 @@ export async function requestPasswordReset(
   }
   if (!token) {
     // Cooldown — an email went out moments ago; don't spam the inbox.
+    return { error: null, success: true };
+  }
+  // Counted here, so requests that send nothing don't use up the limit.
+  if (!(await rateLimit('forgotPasswordAccount', email)).ok) {
     return { error: null, success: true };
   }
 

@@ -3,6 +3,7 @@
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
+import { after } from 'next/server';
 import { randomBytes } from 'crypto';
 import { eq, and, or, isNull, ilike, desc, inArray } from 'drizzle-orm';
 import bcrypt from 'bcryptjs';
@@ -137,9 +138,6 @@ export async function changePassword(
     };
   }
 
-  // Security notification — best effort, never blocks the change.
-  await sendPasswordChangedEmail(user.email);
-
   // The change ended every session, this one included — start a new one here.
   await clearLoginLimits(user.email, clientIp(await headers()));
   let signedIn = false;
@@ -153,6 +151,9 @@ export async function changePassword(
   } catch (err) {
     console.error('Sign-in after password change failed:', err);
   }
+  // Security notification — best effort, never delays the response.
+  after(() => sendPasswordChangedEmail(user.email));
+
   // Redirect either way: re-rendering in place would still see the old, now
   // invalid session cookie.
   redirect(signedIn ? '/settings?password=changed' : '/login?reset=1');

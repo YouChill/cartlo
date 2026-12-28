@@ -1,9 +1,11 @@
+import { cache } from 'react';
 import NextAuth, { CredentialsSignin } from 'next-auth';
 import Credentials from 'next-auth/providers/credentials';
 import bcrypt from 'bcryptjs';
 import { eq } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { users, profiles } from '@/lib/db/schema';
+import { isSchemaOutOfDateError } from '@/lib/password-reset';
 import { clearRateLimit, clientIp, rateLimit } from '@/lib/rate-limit';
 
 // Reserved domain for synthetic API "Agent" accounts. Real users must never be
@@ -28,12 +30,17 @@ export class LoginRateLimitError extends CredentialsSignin {
  * credentials endpoint under /api/auth can also be called directly.
  */
 async function assertLoginAllowed(email: string, ip: string): Promise<void> {
-  const results = await Promise.all([
+  const perClient = await Promise.all([
     rateLimit('loginClient', `${ip}|${email}`),
     rateLimit('loginIp', ip),
-    rateLimit('loginAccount', email),
   ]);
-  if (results.some((r) => !r.ok)) throw new LoginRateLimitError();
+  if (perClient.some((r) => !r.ok)) throw new LoginRateLimitError();
+
+  // Only after the per-client limits: attempts they reject must not count
+  // here, or a single address could lock anyone out of their account.
+  if (!(await rateLimit('loginAccount', email)).ok) {
+    throw new LoginRateLimitError();
+  }
 }
 
 /** Drop the failed attempts counted against an account from this client. */
@@ -47,23 +54,40 @@ export async function clearLoginLimits(
   ]);
 }
 
+async function fetchSessionVersion(userId: string): Promise<number | null> {
+  const [row] = await db
+    .select({ sessionVersion: users.sessionVersion })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return row?.sessionVersion ?? null;
+}
+
 /**
  * Current session version of a user: null when the account no longer exists,
- * undefined when it could not be read.
+ * undefined when it could not be read. One query per page render.
  */
-async function readSessionVersion(
-  userId: string,
-): Promise<number | null | undefined> {
+const readSessionVersion = cache(
+  async (userId: string): Promise<number | null | undefined> => {
+    try {
+      return await fetchSessionVersion(userId);
+    } catch (err) {
+      console.error('[auth] Session version lookup failed:', err);
+      return undefined;
+    }
+  },
+);
+
+/**
+ * Version to stamp on a new session. A failed read rejects the login, except
+ * before the migration, when every account is at version 0.
+ */
+async function sessionVersionForLogin(userId: string): Promise<number | null> {
   try {
-    const [row] = await db
-      .select({ sessionVersion: users.sessionVersion })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-    return row?.sessionVersion ?? null;
+    return await fetchSessionVersion(userId);
   } catch (err) {
-    console.error('[auth] Session version lookup failed:', err);
-    return undefined;
+    if (isSchemaOutOfDateError(err)) return 0;
+    throw err;
   }
 }
 
@@ -90,6 +114,17 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         const ip = clientIp(request.headers);
         await assertLoginAllowed(email, ip);
 
+        const [account] = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(eq(users.email, email))
+          .limit(1);
+        if (!account) return null;
+
+        // Read before the hash: if the password changes while we compare it,
+        // the session gets the old version and is rejected right away.
+        const sessionVersion = await sessionVersionForLogin(account.id);
+
         const [user] = await db
           .select({
             id: users.id,
@@ -98,7 +133,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
             loginDisabled: users.loginDisabled,
           })
           .from(users)
-          .where(eq(users.email, email))
+          .where(eq(users.id, account.id))
           .limit(1);
 
         if (!user) return null;
@@ -115,6 +150,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         return {
           id: user.id,
           email: user.email,
+          sessionVersion,
         };
       },
     }),
@@ -123,7 +159,9 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     async jwt({ token, user }) {
       if (user) {
         token.id = user.id;
-        token.sessionVersion = await readSessionVersion(user.id as string);
+        token.sessionVersion = (
+          user as { sessionVersion?: number }
+        ).sessionVersion;
         return token;
       }
       if (!token.id) return token;
