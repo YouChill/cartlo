@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { authenticateApiKey, unauthorized } from '@/lib/api/auth';
+import { authenticateApiKey, limitApiKey, unauthorized } from '@/lib/api/auth';
 import { buildCategoryById, toApiItem } from '@/lib/api/serialize';
 import { parseJsonBody, validateItemInput } from '@/lib/api/validate';
 import {
@@ -14,6 +14,8 @@ const MAX_BULK_ITEMS = 100;
 export async function POST(request: NextRequest) {
   const ctx = await authenticateApiKey(request);
   if (!ctx) return unauthorized();
+  const limited = await limitApiKey(ctx);
+  if (limited) return limited;
 
   const body = await parseJsonBody(request);
   if (!body) {

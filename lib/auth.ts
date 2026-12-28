@@ -1,9 +1,10 @@
-import NextAuth from 'next-auth';
+import NextAuth, { CredentialsSignin } from 'next-auth';
 import Credentials from 'next-auth/providers/credentials';
 import bcrypt from 'bcryptjs';
 import { eq } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { users, profiles } from '@/lib/db/schema';
+import { clearRateLimit, clientIp, rateLimit } from '@/lib/rate-limit';
 
 // Reserved domain for synthetic API "Agent" accounts. Real users must never be
 // able to register under it, and agent accounts must never be loginable.
@@ -17,6 +18,55 @@ export function isReservedEmailDomain(email: string): boolean {
   return email.toLowerCase().trimEnd().endsWith(`@${AGENT_EMAIL_DOMAIN}`);
 }
 
+/** Thrown instead of a plain rejection so the form can say what happened. */
+export class LoginRateLimitError extends CredentialsSignin {
+  code = 'rate_limited';
+}
+
+/**
+ * Login limits live in `authorize`, not in the login action, because the
+ * credentials endpoint under /api/auth can also be called directly.
+ */
+async function assertLoginAllowed(email: string, ip: string): Promise<void> {
+  const results = await Promise.all([
+    rateLimit('loginClient', `${ip}|${email}`),
+    rateLimit('loginIp', ip),
+    rateLimit('loginAccount', email),
+  ]);
+  if (results.some((r) => !r.ok)) throw new LoginRateLimitError();
+}
+
+/** Drop the failed attempts counted against an account from this client. */
+export async function clearLoginLimits(
+  email: string,
+  ip: string,
+): Promise<void> {
+  await Promise.all([
+    clearRateLimit('loginClient', `${ip}|${email}`),
+    clearRateLimit('loginAccount', email),
+  ]);
+}
+
+/**
+ * Current session version of a user: null when the account no longer exists,
+ * undefined when it could not be read.
+ */
+async function readSessionVersion(
+  userId: string,
+): Promise<number | null | undefined> {
+  try {
+    const [row] = await db
+      .select({ sessionVersion: users.sessionVersion })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    return row?.sessionVersion ?? null;
+  } catch (err) {
+    console.error('[auth] Session version lookup failed:', err);
+    return undefined;
+  }
+}
+
 export const { handlers, signIn, signOut, auth } = NextAuth({
   session: { strategy: 'jwt' },
   pages: {
@@ -28,16 +78,27 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         email: {},
         password: {},
       },
-      async authorize(credentials) {
-        const email = credentials.email as string;
-        const password = credentials.password as string;
+      async authorize(credentials, request) {
+        const { email: rawEmail, password } = credentials;
 
-        if (!email || !password) return null;
+        if (typeof rawEmail !== 'string' || typeof password !== 'string') {
+          return null;
+        }
+        if (!rawEmail || !password) return null;
+
+        const email = rawEmail.toLowerCase();
+        const ip = clientIp(request.headers);
+        await assertLoginAllowed(email, ip);
 
         const [user] = await db
-          .select()
+          .select({
+            id: users.id,
+            email: users.email,
+            passwordHash: users.passwordHash,
+            loginDisabled: users.loginDisabled,
+          })
           .from(users)
-          .where(eq(users.email, email.toLowerCase()))
+          .where(eq(users.email, email))
           .limit(1);
 
         if (!user) return null;
@@ -48,6 +109,8 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
 
         const valid = await bcrypt.compare(password, user.passwordHash);
         if (!valid) return null;
+
+        await clearLoginLimits(email, ip);
 
         return {
           id: user.id,
@@ -60,8 +123,18 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     async jwt({ token, user }) {
       if (user) {
         token.id = user.id;
+        token.sessionVersion = await readSessionVersion(user.id as string);
+        return token;
       }
-      return token;
+      if (!token.id) return token;
+
+      // Runs on every authenticated request. Returning null ends the session
+      // and clears its cookie.
+      const current = await readSessionVersion(token.id as string);
+      // Database hiccup: keep the session, the page's own queries will fail.
+      if (current === undefined) return token;
+      // Sessions issued before versioning have none; that counts as 0.
+      return (token.sessionVersion ?? 0) === current ? token : null;
     },
     async session({ session, token }) {
       if (token.id) {

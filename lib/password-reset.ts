@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'crypto';
-import { and, eq, gt, isNotNull, isNull, lt, or } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { passwordResetTokens, users } from '@/lib/db/schema';
 
@@ -17,7 +17,8 @@ export function isSchemaOutOfDateError(err: unknown): boolean {
 
 export const SCHEMA_OUT_OF_DATE_MESSAGE =
   'Baza danych nie ma jeszcze wymaganych zmian. Wykonaj zaległe migracje ' +
-  'z katalogu drizzle/ (login_disabled, password_reset) lub npm run db:push.';
+  'z katalogu drizzle/ (login_disabled, password_reset, ' +
+  'session_version_rate_limits) lub npm run db:push.';
 
 /** How long a reset link stays valid. */
 export const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -112,6 +113,20 @@ export async function findValidResetToken(
 }
 
 /**
+ * Store a new password and sign the user out everywhere: every session issued
+ * before this carries an older session version.
+ */
+export async function setPassword(
+  userId: string,
+  passwordHash: string,
+): Promise<void> {
+  await db
+    .update(users)
+    .set({ passwordHash, sessionVersion: sql`${users.sessionVersion} + 1` })
+    .where(eq(users.id, userId));
+}
+
+/**
  * Set a new password for the token's owner, burn the token and invalidate
  * every other outstanding reset token for that user.
  */
@@ -121,10 +136,7 @@ export async function consumeResetToken(
 ): Promise<void> {
   const now = new Date();
 
-  await db
-    .update(users)
-    .set({ passwordHash: newPasswordHash })
-    .where(eq(users.id, valid.userId));
+  await setPassword(valid.userId, newPasswordHash);
 
   await db
     .update(passwordResetTokens)

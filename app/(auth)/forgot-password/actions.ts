@@ -1,5 +1,6 @@
 'use server';
 
+import { headers } from 'next/headers';
 import { eq } from 'drizzle-orm';
 import { isReservedEmailDomain } from '@/lib/auth';
 import { db } from '@/lib/db';
@@ -15,6 +16,7 @@ import {
   createPasswordResetToken,
   isSchemaOutOfDateError,
 } from '@/lib/password-reset';
+import { RATE_LIMIT_MESSAGE, clientIp, rateLimit } from '@/lib/rate-limit';
 
 export type ForgotPasswordState = {
   error: string | null;
@@ -44,9 +46,17 @@ export async function requestPasswordReset(
     };
   }
 
+  if (!(await rateLimit('forgotPasswordIp', clientIp(await headers()))).ok) {
+    return { error: RATE_LIMIT_MESSAGE, success: false };
+  }
+
   // From here on every path returns the same success response, so the form
   // never reveals whether an account exists for the given address.
   if (isReservedEmailDomain(email)) {
+    return { error: null, success: true };
+  }
+
+  if (!(await rateLimit('forgotPasswordAccount', email)).ok) {
     return { error: null, success: true };
   }
 

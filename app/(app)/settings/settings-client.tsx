@@ -25,7 +25,7 @@ export type ApiKeyInfo = {
 };
 
 const profileInitial: UpdateProfileState = { error: null, success: false };
-const passwordInitial: ChangePasswordState = { error: null, success: false };
+const passwordInitial: ChangePasswordState = { error: null };
 const inviteInitial: InviteEmailState = { error: null, success: false };
 
 const THEME_OPTIONS = [
@@ -39,11 +39,13 @@ export function SettingsClient({
   email,
   inviteCode,
   apiKeyInfo,
+  passwordChanged,
 }: {
   displayName: string;
   email: string;
   inviteCode: string;
   apiKeyInfo: ApiKeyInfo | null;
+  passwordChanged: boolean;
 }) {
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [isLoggingOut, startLogout] = useTransition();
@@ -201,7 +203,7 @@ export function SettingsClient({
                 </div>
               )}
 
-              {passwordState.success && (
+              {passwordChanged && !passwordState.error && (
                 <div className="rounded-lg bg-mint-50 px-3 py-2 text-sm text-mint-600">
                   Hasło zostało zmienione.
                 </div>

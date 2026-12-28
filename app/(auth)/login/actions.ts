@@ -1,11 +1,13 @@
 'use server';
 
+import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import bcrypt from 'bcryptjs';
 import { eq } from 'drizzle-orm';
-import { signIn, isReservedEmailDomain } from '@/lib/auth';
+import { LoginRateLimitError, isReservedEmailDomain, signIn } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { users, profiles } from '@/lib/db/schema';
+import { RATE_LIMIT_MESSAGE, clientIp, rateLimit } from '@/lib/rate-limit';
 
 export type AuthFormState = {
   error: string | null;
@@ -29,7 +31,10 @@ export async function login(
       password,
       redirect: false,
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof LoginRateLimitError) {
+      return { error: RATE_LIMIT_MESSAGE };
+    }
     return { error: 'Nieprawidłowy email lub hasło.' };
   }
 
@@ -92,6 +97,10 @@ export async function register(
 
   if (password !== confirmPassword) {
     return { error: 'Hasła nie są identyczne.' };
+  }
+
+  if (!(await rateLimit('register', clientIp(await headers()))).ok) {
+    return { error: RATE_LIMIT_MESSAGE };
   }
 
   const normalizedEmail = email.toLowerCase();

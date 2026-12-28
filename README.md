@@ -9,7 +9,7 @@ Rodzinna lista zakupow jako PWA — wspoldzielona w czasie rzeczywistym, z intel
 - **Autouzupelnianie** — podpowiedzi liczone w przegladarce z pobranego raz katalogu produktow (bez rozrozniania polskich znakow, sortowane wg popularnosci), uzupelniane wyszukiwaniem semantycznym
 - **Szablony list** — zapisywanie i ponowne uzycie list zakupow z drag & drop, ilosciami i jednostkami
 - **Zarzadzanie rodzina** — kody zaproszen, zaproszenia email
-- **Resetowanie hasla** — link „Nie pamietasz hasla?” na ekranie logowania wysyla jednorazowy link (wazny 1h) na email; po ustawieniu nowego hasla uzytkownik jest od razu zalogowany, a na jego adres trafia powiadomienie o zmianie hasla
+- **Resetowanie hasla** — link „Nie pamietasz hasla?” na ekranie logowania wysyla jednorazowy link (wazny 1h) na email; po ustawieniu nowego hasla uzytkownik jest od razu zalogowany, a na jego adres trafia powiadomienie o zmianie hasla. Zmiana lub reset hasla wylogowuje wszystkie inne urzadzenia
 - **PWA** — instalowalna aplikacja z Service Workerem; otwiera sie od razu, takze bez zasiegu, z ostatnia lista zapisana na urzadzeniu (tylko do odczytu, kasowana przy wylogowaniu)
 - **Tryb ciemny** — automatyczny i reczny
 
@@ -69,9 +69,9 @@ Aplikacja dostepna pod [http://localhost:3000](http://localhost:3000).
 
 \* Bez `OPENAI_API_KEY` aplikacja dziala normalnie, ale bez inteligentnej kategoryzacji i wyszukiwania semantycznego.
 
-Bez konfiguracji SMTP zaproszenia trzeba wysylac linkiem recznie, a resetowanie hasla jest niedostepne. Reset hasla wymaga migracji `drizzle/migration_password_reset.sql` oraz wczesniejszej `drizzle/migration_login_disabled.sql` (lub `npm run db:push`). Wszystkie pliki `drizzle/migration_*.sql` sa idempotentne — mozna je bezpiecznie wykonac ponownie.
+Bez konfiguracji SMTP zaproszenia trzeba wysylac linkiem recznie, a resetowanie hasla jest niedostepne. Reset hasla wymaga migracji `drizzle/migration_password_reset.sql` oraz wczesniejszej `drizzle/migration_login_disabled.sql` (lub `npm run db:push`). Wylogowywanie sesji i limity prob wymagaja `drizzle/migration_session_version_rate_limits.sql` — wykonaj ja przed wdrozeniem kodu; bez niej istniejace sesje i logowanie dzialaja, ale rejestracja, zmiana hasla i pierwsze generowanie klucza API zwracaja blad, a limity nie sa egzekwowane. Wszystkie pliki `drizzle/migration_*.sql` sa idempotentne — mozna je bezpiecznie wykonac ponownie.
 
-Zuzyte i przeterminowane tokeny resetu sa usuwane raz dziennie przez Vercel Cron (`vercel.json` → `/api/cron/cleanup-password-reset-tokens`). Endpoint wymaga naglowka `Authorization: Bearer <CRON_SECRET>`; bez ustawionego `CRON_SECRET` odpowiada 503. Recznie: `curl -X POST -H "Authorization: Bearer $CRON_SECRET" https://your-app.vercel.app/api/cron/cleanup-password-reset-tokens`.
+Zuzyte i przeterminowane tokeny resetu oraz zakonczone okna limitow prob sa usuwane raz dziennie przez Vercel Cron (`vercel.json` → `/api/cron/cleanup-password-reset-tokens`). Endpoint wymaga naglowka `Authorization: Bearer <CRON_SECRET>`; bez ustawionego `CRON_SECRET` odpowiada 503. Recznie: `curl -X POST -H "Authorization: Bearer $CRON_SECRET" https://your-app.vercel.app/api/cron/cleanup-password-reset-tokens`.
 
 ## API dla agenta (/api/v1)
 
