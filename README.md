@@ -8,7 +8,7 @@ Rodzinna lista zakupow jako PWA — wspoldzielona w czasie rzeczywistym, z intel
 - **Inteligentna kategoryzacja** — nowe produkty sa automatycznie klasyfikowane na podstawie podobienstwa semantycznego (pgvector + OpenAI Embeddings)
 - **Autouzupelnianie** — podpowiedzi liczone w przegladarce z pobranego raz katalogu produktow (bez rozrozniania polskich znakow, sortowane wg popularnosci), uzupelniane wyszukiwaniem semantycznym
 - **Szablony list** — zapisywanie i ponowne uzycie list zakupow z drag & drop, ilosciami i jednostkami
-- **Zarzadzanie rodzina** — kody zaproszen, zaproszenia email
+- **Zarzadzanie rodzina** — kody zaproszen, zaproszenia email, odejscie z rodziny; admin usuwa osoby i moze przekazac role. Gdy admin odejdzie, zostaje nim osoba, ktora jest w rodzinie najdluzej. Ostatnia osoba, odchodzac, usuwa rodzine z cala lista
 - **Resetowanie hasla** — link „Nie pamietasz hasla?” na ekranie logowania wysyla jednorazowy link (wazny 1h) na email; po ustawieniu nowego hasla uzytkownik jest od razu zalogowany, a na jego adres trafia powiadomienie o zmianie hasla. Zmiana lub reset hasla wylogowuje wszystkie inne urzadzenia
 - **PWA** — instalowalna aplikacja z Service Workerem; otwiera sie od razu, takze bez zasiegu, z ostatnia lista zapisana na urzadzeniu (tylko do odczytu, kasowana przy wylogowaniu)
 - **Tryb ciemny** — automatyczny i reczny

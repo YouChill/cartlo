@@ -1,12 +1,11 @@
 'use server';
 
 import { redirect } from 'next/navigation';
-import { nanoid } from 'nanoid';
 import { eq } from 'drizzle-orm';
 import { getCurrentUserId } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { families } from '@/lib/db/schema';
-import { assignFamily } from '@/lib/family';
+import { assignFamily, newInviteCode } from '@/lib/family';
 import { getUserProfile } from '@/lib/profile';
 
 export type OnboardingFormState = {
@@ -53,8 +52,7 @@ export async function createFamily(
   const profile = await getUserProfile(userId);
   if (profile?.familyId) return ALREADY_IN_FAMILY;
 
-  // Generate unique invite code (8 chars, url-safe)
-  const inviteCode = nanoid(8);
+  const inviteCode = newInviteCode();
 
   // Create family
   const [family] = await db
@@ -81,6 +79,11 @@ export async function createFamily(
     await db.delete(families).where(eq(families.id, family.id));
     return ALREADY_IN_FAMILY;
   }
+
+  await db
+    .update(families)
+    .set({ adminId: userId })
+    .where(eq(families.id, family.id));
 
   return {
     error: null,

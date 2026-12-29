@@ -1,12 +1,31 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { joinFamily } from '@/app/(auth)/join/[code]/actions';
+import {
+  leaveFamily,
+  removeMember,
+  transferAdmin,
+} from '@/app/(app)/family/actions';
+import { addProduct } from '@/app/(app)/actions';
 import { createFamily as createFamilyAction } from '@/app/(auth)/onboarding/actions';
 import OnboardingPage from '@/app/(auth)/onboarding/page';
-import { families, profiles } from '@/lib/db/schema';
+import {
+  apiKeys,
+  categories,
+  families,
+  products,
+  profiles,
+  shoppingItems,
+  templates,
+  users,
+} from '@/lib/db/schema';
+import { findAdminId, getFamilyMembers } from '@/lib/family';
+import { notifyListUpdate } from '@/lib/pusher/server';
 import {
   clearData,
+  createCategory,
   createFamily,
+  createProduct,
   createSchema,
   createUser,
   db,
@@ -121,5 +140,190 @@ describe('the onboarding page', () => {
     await expect(OnboardingPage()).rejects.toThrow(/^REDIRECT \/$/);
     signInAs(await createUser(null));
     await expect(OnboardingPage()).resolves.toBeTruthy();
+  });
+});
+
+describe('managing members', () => {
+  let familyId: string;
+  let admin: string;
+  let second: string;
+  let third: string;
+
+  const joinedOn = (userId: string, day: number) =>
+    db
+      .update(profiles)
+      .set({ joinedAt: new Date(Date.UTC(2026, 0, day)) })
+      .where(eq(profiles.id, userId));
+  const family = async () =>
+    (await db.select().from(families).where(eq(families.id, familyId)))[0];
+  const currentAdmin = async () =>
+    findAdminId((await family()).adminId, await getFamilyMembers(familyId));
+  const addAgent = async () => {
+    const agentId = await createUser(familyId, { email: 'agent@test' });
+    await db
+      .update(users)
+      .set({ loginDisabled: true })
+      .where(eq(users.id, agentId));
+    await joinedOn(agentId, 1);
+    await db.insert(apiKeys).values({
+      familyId,
+      agentProfileId: agentId,
+      keyHash: 'hash',
+      keyPrefix: 'cartlo_sk_',
+    });
+    return agentId;
+  };
+  const activeKeys = async () =>
+    (await db.select().from(apiKeys)).filter((k) => !k.revokedAt).length;
+
+  beforeEach(async () => {
+    familyId = await createFamily();
+    // Accounts are older in the opposite order to joining.
+    third = await createUser(familyId);
+    second = await createUser(familyId);
+    admin = await createUser(familyId);
+    await joinedOn(admin, 2);
+    await joinedOn(second, 3);
+    await joinedOn(third, 4);
+  });
+
+  it('the creator becomes admin', async () => {
+    const userId = await createUser(null);
+    signInAs(userId);
+    await create('Nowa');
+    const [created] = await db
+      .select()
+      .from(families)
+      .where(eq(families.name, 'Nowa'));
+    expect(created.adminId).toBe(userId);
+  });
+
+  it('without a recorded admin it is the longest-standing person', async () => {
+    await addAgent(); // joined first, but is not a person
+    expect(await currentAdmin()).toBe(admin);
+  });
+
+  it('only the admin can remove people or pass on the role', async () => {
+    signInAs(second);
+    expect((await removeMember(third, false)).success).toBe(false);
+    expect((await transferAdmin(second)).success).toBe(false);
+    expect(await familyOf(third)).toBe(familyId);
+    expect(await currentAdmin()).toBe(admin);
+  });
+
+  it('a removed person loses access and the old invite', async () => {
+    signInAs(third);
+    await addProduct('Mleko');
+    const { inviteCode } = await family();
+
+    signInAs(admin);
+    expect(await removeMember(third, true)).toEqual({ success: true });
+    expect(await familyOf(third)).toBeNull();
+    expect(notifyListUpdate).toHaveBeenCalledWith(familyId);
+    // What they added stays
+    expect(await db.$count(shoppingItems)).toBe(1);
+
+    signInAs(third);
+    expect((await addProduct('Chleb')).success).toBe(false);
+    expect((await join(inviteCode)).success).toBe(false);
+  });
+
+  it('removing someone revokes the API key only if asked to', async () => {
+    await addAgent();
+    signInAs(admin);
+    await removeMember(third, false);
+    expect(await activeKeys()).toBe(1);
+    await removeMember(second, true);
+    expect(await activeKeys()).toBe(0);
+  });
+
+  it('nobody can remove themselves, the agent or a stranger', async () => {
+    const agentId = await addAgent();
+    const strangerId = await createUser(await createFamily());
+    const { inviteCode } = await family();
+    signInAs(admin);
+    for (const id of [admin, agentId, strangerId, 'x']) {
+      expect((await removeMember(id, true)).success, id).toBe(false);
+      expect((await transferAdmin(id)).success, id).toBe(false);
+    }
+    expect(await familyOf(strangerId)).not.toBeNull();
+    expect((await family()).inviteCode).toBe(inviteCode);
+    expect(await activeKeys()).toBe(1);
+  });
+
+  it('the role can be passed on', async () => {
+    signInAs(admin);
+    expect(await transferAdmin(third)).toEqual({ success: true });
+    expect(await currentAdmin()).toBe(third);
+    expect((await removeMember(second, false)).success).toBe(false);
+  });
+
+  it('the role moves to the longest-standing when the admin leaves', async () => {
+    signInAs(admin);
+    await transferAdmin(third);
+    signInAs(third);
+    expect(await leaveFamily(false)).toEqual({ success: true });
+    expect(await currentAdmin()).toBe(admin);
+
+    // Coming back does not bring the role back
+    expect((await join((await family()).inviteCode)).success).toBe(true);
+    expect(await currentAdmin()).toBe(admin);
+  });
+
+  it('deleteFamily is ignored while others remain', async () => {
+    signInAs(second);
+    expect(await leaveFamily(true)).toEqual({ success: true });
+    expect(await family()).toBeTruthy();
+    expect(await familyOf(admin)).toBe(familyId);
+  });
+
+  it('the last person deletes the family, only after confirming', async () => {
+    const otherFamily = await createFamily('Inna');
+    await createProduct({ name: 'Mleko' });
+    await createProduct({ name: 'Hummus', familyId });
+    await createCategory('Własna', familyId);
+    await addAgent();
+    signInAs(admin);
+    await addProduct('Chleb');
+    await db
+      .insert(templates)
+      .values({ familyId, name: 'Tydzień', createdBy: admin });
+    await removeMember(second, false);
+    await removeMember(third, false);
+
+    expect(await leaveFamily(false)).toEqual({
+      success: false,
+      needsConfirmation: true,
+    });
+    expect(await familyOf(admin)).toBe(familyId);
+
+    expect(await leaveFamily(true)).toEqual({ success: true });
+    expect(await familyOf(admin)).toBeNull();
+    expect(await db.select().from(families)).toMatchObject([
+      { id: otherFamily },
+    ]);
+    for (const table of [shoppingItems, templates, categories, apiKeys]) {
+      expect(await db.$count(table)).toBe(0);
+    }
+    expect(await db.select().from(products)).toMatchObject([
+      { name: 'Mleko', familyId: null },
+    ]);
+    // The people stay, the agent's account does not
+    expect(await db.$count(users)).toBe(3);
+
+    expect((await create('Od nowa')).error).toBeNull();
+  });
+
+  it('nothing is left when the last two leave at once', async () => {
+    signInAs(admin);
+    await removeMember(third, false);
+    const leave = (userId: string) => {
+      signInAs(userId);
+      return leaveFamily(false);
+    };
+    const results = await Promise.all([leave(admin), leave(second)]);
+    // Either both left, or the later one was told to confirm
+    const remaining = results.filter((r) => !r.success).length;
+    expect(await db.$count(families)).toBe(remaining);
   });
 });

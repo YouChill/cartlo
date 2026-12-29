@@ -10,6 +10,7 @@ import {
   uniqueIndex,
   index,
   customType,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 
 // ---------------------------------------------------------------------------
@@ -89,6 +90,11 @@ export const families = pgTable('families', {
   id: uuid('id').primaryKey().defaultRandom(),
   name: text('name').notNull(),
   inviteCode: text('invite_code').notNull().unique(),
+  // Empty, or someone who has left, means the longest-standing member: use
+  // findAdminId in lib/family.ts, never this column alone.
+  adminId: uuid('admin_id').references((): AnyPgColumn => profiles.id, {
+    onDelete: 'set null',
+  }),
   createdAt: timestamp('created_at', { withTimezone: true })
     .notNull()
     .defaultNow(),
@@ -101,6 +107,8 @@ export const profiles = pgTable('profiles', {
   familyId: uuid('family_id').references(() => families.id, {
     onDelete: 'set null',
   }),
+  /** When the user joined their current family. */
+  joinedAt: timestamp('joined_at', { withTimezone: true }),
   displayName: text('display_name').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true })
     .notNull()
