@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 import { getCurrentUserId } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { families, profiles } from '@/lib/db/schema';
+import { assignFamily } from '@/lib/family';
 
 export type JoinFormState = {
   error: string | null;
@@ -67,10 +68,19 @@ export async function joinFamily(
   }
 
   // Join the family
-  await db
-    .update(profiles)
-    .set({ familyId: family.id, displayName })
-    .where(eq(profiles.id, userId));
+  const joined = await assignFamily({
+    userId,
+    familyId: family.id,
+    displayName,
+  });
+
+  if (!joined) {
+    return {
+      error: 'Już należysz do rodziny.',
+      success: false,
+      familyName: null,
+    };
+  }
 
   return {
     error: null,

@@ -12,6 +12,7 @@ export default defineConfig({
     setupFiles: ['tests/setup.ts'],
     // Each file starts its own in-memory Postgres.
     hookTimeout: 30_000,
+    testTimeout: 30_000,
     clearMocks: true,
   },
 });
