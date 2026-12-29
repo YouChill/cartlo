@@ -116,6 +116,6 @@ curl -X POST https://your-app.vercel.app/api/embeddings/seed \
 
 ## Testy i CI
 
-Testy w `tests/` dzialaja bez zadnej konfiguracji: kazdy plik uruchamia wlasnego Postgresa w pamieci (PGlite) ze schematem z `lib/db/schema.ts`. Sesja, Pusher i OpenAI sa podmienione w `tests/setup.ts`. PGlite wykonuje zapytania po kolei, wiec wyscigow miedzy rownoleglymi zapisami te testy nie wykryja.
+Testy w `tests/` dzialaja bez zadnej konfiguracji: kazdy plik uruchamia wlasnego Postgresa w pamieci (PGlite) ze schematem z `lib/db/schema.ts`. Sesja, Pusher i OpenAI sa podmienione w `tests/setup.ts`. PGlite wykonuje zapytania po kolei, wiec wyscigow miedzy rownoleglymi zapisami te testy nie wykryja. Nie wykryja tez brakujacej migracji: po zmianie w `lib/db/schema.ts` trzeba samemu dodac plik SQL w `drizzle/`.
 
 Na kazdym PR i po merge do `main` GitHub Actions (`.github/workflows/ci.yml`) uruchamia lint, sprawdzenie typow, testy i build.

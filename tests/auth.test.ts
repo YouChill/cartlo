@@ -88,6 +88,22 @@ describe('login', () => {
     expect(await login('dobre-haslo', '2.2.2.2')).not.toBeNull();
   });
 
+  it('forgets earlier failures after a successful login', async () => {
+    for (let round = 0; round < 2; round++) {
+      for (let i = 0; i < 9; i++) await login('zle-haslo');
+      expect(await login('dobre-haslo')).not.toBeNull();
+    }
+  });
+
+  it('blocks one address trying many accounts', async () => {
+    for (let i = 0; i < 50; i++) {
+      expect(await login('x', '1.1.1.1', `konto${i}@example.com`)).toBeNull();
+    }
+    await expect(login('dobre-haslo')).rejects.toMatchObject({
+      code: 'rate_limited',
+    });
+  });
+
   it('does not let one address lock someone out of their account', async () => {
     for (let i = 0; i < 120; i++) await login('zle-haslo').catch(() => {});
     expect(await login('dobre-haslo', '2.2.2.2')).not.toBeNull();

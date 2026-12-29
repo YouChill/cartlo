@@ -12,6 +12,7 @@ import {
   applyTemplate,
   createTemplate,
   getTemplates,
+  updateTemplateItem,
 } from '@/app/(app)/templates/actions';
 import { shoppingItems } from '@/lib/db/schema';
 import { notifyListUpdate } from '@/lib/pusher/server';
@@ -71,6 +72,14 @@ describe('shopping list actions', () => {
     expect((await classifyProduct(id, '', dairy)).success).toBe(false);
     expect(await listItems(familyId)).toMatchObject([
       { isChecked: false, quantity: '1.00', categoryId: null },
+    ]);
+  });
+
+  it('add a product with its quantity, unit and client id', async () => {
+    const id = crypto.randomUUID();
+    await addProduct('Mąka', 1.5, 'kg', id);
+    expect(await listItems(familyId)).toMatchObject([
+      { id, quantity: '1.50', unit: 'kg', addedBy: userId },
     ]);
   });
 
@@ -149,6 +158,16 @@ describe('templates', () => {
     await addTemplateItem(id!, 'Chleb');
     await putOnList('MLEKO');
     expect(await applyTemplate(id!)).toMatchObject({ added: 1, skipped: 1 });
+  });
+
+  it('carry quantity and unit over to the list', async () => {
+    const { id } = await createTemplate('Tydzień');
+    const item = await addTemplateItem(id!, 'Mąka');
+    await updateTemplateItem(item.id!, { quantity: 2.5, unit: 'kg' });
+    await applyTemplate(id!);
+    expect(await listItems(familyId)).toMatchObject([
+      { productName: 'Mąka', quantity: '2.50', unit: 'kg' },
+    ]);
   });
 
   it('are out of reach for other families', async () => {

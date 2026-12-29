@@ -35,7 +35,9 @@ export function useTheme() {
     () => 'system',
   );
 
-  useEffect(() => applyTheme(theme), [theme]);
+  // Read the stored value: while hydrating, `theme` is still the server's
+  // 'system', and applying that would undo the inline script in the layout.
+  useEffect(() => applyTheme(readTheme()), [theme]);
 
   // Listen for system theme changes when theme is 'system'
   useEffect(() => {

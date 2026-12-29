@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { products } from '@/lib/db/schema';
+import { products, shoppingItems } from '@/lib/db/schema';
 import { findSimilarProducts, isEmbeddingConfigured } from '@/lib/embeddings';
 import { notifyListUpdate, sendListUpdate } from '@/lib/pusher/server';
 import {
@@ -11,6 +11,7 @@ import {
   addShoppingItem,
   bulkAddShoppingItems,
   deleteShoppingItem,
+  getShoppingList,
   updateShoppingItem,
 } from '@/lib/shopping/service';
 import { flushAfter } from './helpers/after';
@@ -80,6 +81,69 @@ describe('addShoppingItem', () => {
     expect(again).toEqual({ ok: false, error: 'duplicate', itemId: item.id });
   });
 
+  it('ignores what other families have on their lists', async () => {
+    const strangerId = await createUser(otherFamilyId);
+    await addShoppingItem({
+      familyId: otherFamilyId,
+      profileId: strangerId,
+      productName: 'Mleko',
+    });
+    expect((await add('Mleko')).familyId).toBe(familyId);
+  });
+
+  it('allows adding a product again once it is checked', async () => {
+    const { id } = await add('Chleb');
+    await updateShoppingItem({
+      familyId,
+      itemId: id,
+      patch: { isChecked: true },
+      actorProfileId: profileId,
+    });
+    expect((await add('Chleb')).id).not.toBe(id);
+  });
+
+  it('stores the given id, quantity and unit', async () => {
+    const id = crypto.randomUUID();
+    const result = await addShoppingItem({
+      familyId,
+      profileId,
+      productName: 'Mąka',
+      quantity: 1.5,
+      unit: 'kg',
+      id,
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      item: { id, quantity: '1.50', unit: 'kg' },
+    });
+  });
+
+  it('counts each use of a known product', async () => {
+    const id = await createProduct({ name: 'Mleko', usageCount: 4 });
+    await add('Mleko');
+    const [product] = await db
+      .select()
+      .from(products)
+      .where(eq(products.id, id));
+    expect(product.usageCount).toBe(5);
+  });
+
+  it('keeps a category picked while the guess was being made', async () => {
+    vi.mocked(isEmbeddingConfigured).mockReturnValueOnce(true);
+    vi.mocked(findSimilarProducts).mockImplementationOnce(async () => {
+      await db.update(shoppingItems).set({ categoryId: bakery });
+      return [{ id: 'x', name: 'Ser', categoryId: dairy, similarity: 0.9 }];
+    });
+    await addShoppingItem({
+      familyId,
+      profileId,
+      productName: 'Serek',
+      deferLearning: true,
+    });
+    await flushAfter();
+    expect((await listItems(familyId))[0].categoryId).toBe(bakery);
+  });
+
   it('fills in the category of an unknown product after responding', async () => {
     vi.mocked(isEmbeddingConfigured).mockReturnValueOnce(true);
     vi.mocked(findSimilarProducts).mockResolvedValueOnce([
@@ -135,6 +199,19 @@ describe('changing items', () => {
       await deleteShoppingItem({ familyId: otherFamilyId, itemId: id }),
     ).toBe(false);
     expect(await listItems(familyId)).toMatchObject([{ quantity: '1.00' }]);
+  });
+});
+
+describe('getShoppingList', () => {
+  it("shows global and own categories, not other families'", async () => {
+    await createCategory('Własna', familyId);
+    await createCategory('Obca', otherFamilyId);
+    const { categories } = await getShoppingList(familyId);
+    expect(categories.map((c) => c.name)).toEqual([
+      'Nabiał',
+      'Pieczywo',
+      'Własna',
+    ]);
   });
 });
 
