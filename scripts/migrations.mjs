@@ -58,3 +58,35 @@ export async function adoptExistingDatabase(query) {
   );
   return true;
 }
+
+/**
+ * Drizzle runs only migrations newer than the last recorded one. A file that
+ * was merged late but generated earlier would be skipped without a word, so
+ * refuse instead. Also catches files edited after they were applied.
+ */
+export async function assertNothingSkipped(
+  query,
+  migrationsFolder = MIGRATIONS_FOLDER,
+) {
+  const [state] = await query(
+    `SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS ok`,
+  );
+  if (!state.ok) return;
+
+  const applied = await query(
+    'SELECT hash, created_at FROM drizzle.__drizzle_migrations',
+  );
+  const hashes = new Set(applied.map((row) => row.hash));
+  const last = Math.max(0, ...applied.map((row) => Number(row.created_at)));
+  const skipped = readMigrationFiles({ migrationsFolder }).filter(
+    (m) => m.folderMillis <= last && !hashes.has(m.hash),
+  );
+  if (skipped.length > 0) {
+    const dates = skipped.map((m) => new Date(m.folderMillis).toISOString());
+    throw new Error(
+      `Migrations generated at ${dates.join(', ')} are older than the last ` +
+        'applied one but not recorded: either edited since, or merged out of ' +
+        'order. Restore the file, or delete and generate it again.',
+    );
+  }
+}

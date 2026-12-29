@@ -11,6 +11,7 @@ import * as schema from '@/lib/db/schema';
 import {
   MIGRATIONS_FOLDER,
   adoptExistingDatabase,
+  assertNothingSkipped,
 } from '../scripts/migrations.mjs';
 
 let pg: PGlite;
@@ -26,6 +27,7 @@ const query = async (text: string, params?: unknown[]) =>
 /** What scripts/migrate.mjs does, on this test's database. */
 async function runMigrations() {
   const adopted = await adoptExistingDatabase(query);
+  await assertNothingSkipped(query);
   await migrate(drizzle(pg), { migrationsFolder: MIGRATIONS_FOLDER });
   return adopted;
 }
@@ -56,6 +58,10 @@ async function createLegacyDatabase() {
   );
   await pg.exec(`
     DROP INDEX products_global_name_uq;
+    -- Missing after db:push, which did not know them
+    DROP INDEX idx_products_embedding;
+    DROP INDEX idx_template_items_template_id;
+    DROP INDEX idx_templates_family_id;
     ALTER TABLE api_keys RENAME CONSTRAINT
       api_keys_agent_profile_id_profiles_id_fk TO api_keys_agent_profile_id_fkey;
     ALTER TABLE api_keys RENAME CONSTRAINT
@@ -91,7 +97,29 @@ it('no migration is missing for lib/db/schema.ts', async () => {
   expect(pending, 'run: npm run db:generate').toEqual([]);
 });
 
+it('migrations are in order', () => {
+  const times = readJson('_journal.json').entries.map(
+    (entry: { when: number }) => entry.when,
+  );
+  expect(times).toEqual([...new Set(times)].sort());
+});
+
 describe('a new database', () => {
+  it('matches lib/db/schema.ts exactly', async () => {
+    await runMigrations();
+    const migrated = await catalog();
+    await pg.close();
+
+    pg = new PGlite({ extensions: { vector, pg_trgm } });
+    await pg.exec('CREATE EXTENSION vector; CREATE EXTENSION pg_trgm;');
+    const statements = await generateMigration(
+      generateDrizzleJson({}),
+      generateDrizzleJson(schema),
+    );
+    for (const statement of statements) await pg.exec(statement);
+    expect(migrated).toEqual(await catalog());
+  });
+
   it('can be set up, seeded and migrated again', async () => {
     expect(await runMigrations()).toBe(false);
     const seed = readFileSync(join(process.cwd(), 'drizzle/seed.sql'), 'utf8');
@@ -142,7 +170,14 @@ describe('a database from before recorded migrations', () => {
         ('Cukier', 'c0000000-0000-0000-0000-000000000002',
           'f0000000-0000-0000-0000-000000000000', 5);
     `);
+    // Only the copy that goes away has an embedding.
+    await query(`UPDATE products SET embedding = $1 WHERE name = 'cukier'`, [
+      JSON.stringify(Array(1536).fill(0.5)),
+    ]);
     await runMigrations();
+    expect(
+      await query(`SELECT name FROM products WHERE embedding IS NOT NULL`),
+    ).toEqual([{ name: 'Cukier' }]);
     expect(
       await query(`
         SELECT p.name, c.name AS category, p.family_id IS NULL AS global,
@@ -165,4 +200,16 @@ describe('a database from before recorded migrations', () => {
       await query(`SELECT to_regclass('drizzle.__drizzle_migrations') AS t`),
     ).toEqual([{ t: null }]);
   });
+});
+
+it('a migration that Drizzle would skip stops the run', async () => {
+  await runMigrations();
+  // As if a newer migration had been applied before this one was merged
+  await pg.exec(`
+    DELETE FROM drizzle.__drizzle_migrations
+      WHERE id = (SELECT max(id) FROM drizzle.__drizzle_migrations);
+    INSERT INTO drizzle.__drizzle_migrations (hash, created_at)
+      VALUES ('newer', 99999999999999);
+  `);
+  await expect(runMigrations()).rejects.toThrow('merged out of order');
 });

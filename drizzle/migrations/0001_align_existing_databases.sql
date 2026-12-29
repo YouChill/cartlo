@@ -34,23 +34,35 @@ BEGIN
 END $$;
 --> statement-breakpoint
 -- Global products repeated under the same name: keep one of each, preferring
--- a category, then the most used, and add up the usage. Nothing references
--- products.id.
+-- a category, then the most used. It takes over the summed usage and, if it
+-- has none, an embedding (made from the lower-case name, so equal for all).
+-- Nothing references products.id.
 WITH ranked AS (
   SELECT id,
-         row_number() OVER w AS rn,
-         sum(usage_count) OVER (PARTITION BY lower(name)) AS total
+         lower(name) AS key,
+         row_number() OVER (
+           PARTITION BY lower(name)
+           ORDER BY (category_id IS NULL), usage_count DESC,
+                    (embedding IS NULL), id
+         ) AS rn
   FROM public.products
   WHERE family_id IS NULL
-  WINDOW w AS (
-    PARTITION BY lower(name)
-    ORDER BY (category_id IS NULL), usage_count DESC, (embedding IS NULL), id
-  )
+), totals AS (
+  SELECT lower(name) AS key,
+         sum(usage_count) AS usage_count,
+         (array_agg(embedding) FILTER (WHERE embedding IS NOT NULL))[1]
+           AS embedding
+  FROM public.products
+  WHERE family_id IS NULL
+  GROUP BY lower(name)
+  HAVING count(*) > 1
 ), kept AS (
   UPDATE public.products p
-  SET usage_count = r.total
+  SET usage_count = t.usage_count,
+      embedding = coalesce(p.embedding, t.embedding)
   FROM ranked r
-  WHERE p.id = r.id AND r.rn = 1 AND p.usage_count <> r.total
+  JOIN totals t ON t.key = r.key
+  WHERE p.id = r.id AND r.rn = 1
 )
 DELETE FROM public.products p
 USING ranked r
@@ -59,3 +71,15 @@ WHERE p.id = r.id AND r.rn > 1;
 CREATE UNIQUE INDEX IF NOT EXISTS "products_global_name_uq"
   ON "products" USING btree (lower("name"))
   WHERE "products"."family_id" IS NULL;
+--> statement-breakpoint
+-- Were only in hand-run SQL files, so a database set up with db:push may lack
+-- them.
+CREATE INDEX IF NOT EXISTS "idx_products_embedding"
+  ON "products" USING hnsw ("embedding" vector_cosine_ops)
+  WITH (m=16,ef_construction=64);
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_template_items_template_id"
+  ON "template_items" USING btree ("template_id");
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_templates_family_id"
+  ON "templates" USING btree ("family_id");

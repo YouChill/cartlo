@@ -29,6 +29,8 @@ Rodzinna lista zakupow jako PWA — wspoldzielona w czasie rzeczywistym, z intel
 
 ## Uruchomienie lokalne
 
+Wymagany Node.js 22.12 lub nowszy.
+
 ```bash
 # Instalacja zaleznosci
 npm install
@@ -116,9 +118,9 @@ Schemat zmienia sie tylko przez pliki w `drizzle/migrations`. Baza sama pamieta,
 
 1. Zmien `lib/db/schema.ts` i uruchom `npm run db:generate -- --name krotki_opis`. Przejrzyj wygenerowany SQL; zmiany danych dopisz recznie.
 2. `npm run db:migrate` wykonuje zalegle migracje na bazie z `.env.local`.
-3. Na produkcji robi to build na Vercel (`buildCommand` w `vercel.json`), zanim nowa wersja zacznie dzialac. Buildy Preview nie ruszaja bazy. Gdy migracja sie nie uda, baza zostaje bez zmian, a wdrozenie jest przerywane.
+3. Na produkcji robi to build na Vercel (`buildCommand` w `vercel.json`), zanim nowa wersja zacznie dzialac. Buildy Preview nie ruszaja bazy. Gdy migracja sie nie uda, zadna z zaleglych nie zostaje w bazie, a wdrozenie jest przerywane. Po poprawce wystarczy wdrozyc ponownie.
 
-Przez chwile po migracji dziala jeszcze stary kod, a po cofnieciu wdrozenia nawet dluzej. **Kazda migracja musi wiec dzialac takze z poprzednia wersja kodu.** Usuwanie kolumn i zaostrzanie regul rozbij na dwa wdrozenia: najpierw kod, ktory juz tego nie potrzebuje, potem migracja. Nie edytuj plikow, ktore trafily juz na produkcje.
+Przez chwile po migracji dziala jeszcze stary kod, a po cofnieciu wdrozenia nawet dluzej. **Kazda migracja musi wiec dzialac takze z poprzednia wersja kodu.** Usuwanie kolumn i zaostrzanie regul rozbij na dwa wdrozenia: najpierw kod, ktory juz tego nie potrzebuje, potem migracja. Nie edytuj plikow, ktore trafily juz na produkcje. Jesli w miedzyczasie na `main` weszla inna migracja, usun swoja i wygeneruj ja ponownie, zeby byla najnowsza — inaczej wdrozenie zostanie zatrzymane.
 
 ## Dane i duplikaty
 
