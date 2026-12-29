@@ -2,10 +2,15 @@
 -- Make a family's products unique by case-insensitive name.
 --
 -- products_name_family_idx (name, family_id) is case-sensitive, so "Hummus" and
--- "hummus" could coexist with different categories. Merge such rows into the
--- most used one (the one that applied so far), then add the unique index.
+-- "hummus" could coexist with different categories. Merge such rows into one,
+-- then add the unique index. A row with a category is kept over one without;
+-- between categories the most used row wins (the one that applied so far).
 -- No table references products.id. Global products are covered by
--- migration_products_global_uq.sql. The code works with or without this.
+-- migration_products_global_uq.sql.
+--
+-- Run AFTER deploying the code that comes with it: older code fails to save a
+-- category when the letter case differs. If you roll that code back, drop the
+-- index first. Until this has run, parallel writes can still create duplicates.
 -- =============================================================================
 
 BEGIN;
@@ -18,7 +23,7 @@ WITH ranked AS (
   WHERE family_id IS NOT NULL
   WINDOW w AS (
     PARTITION BY family_id, lower(name)
-    ORDER BY usage_count DESC, id ASC
+    ORDER BY (category_id IS NULL), usage_count DESC, id ASC
   )
 ), kept AS (
   UPDATE public.products p

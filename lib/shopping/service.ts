@@ -6,6 +6,7 @@ import { notifyListUpdate, sendListUpdate } from '@/lib/pusher/server';
 import {
   familyProductFirst,
   findKnownProduct,
+  saveLearnedProduct,
 } from '@/lib/shopping/family-products';
 import { rateLimit } from '@/lib/rate-limit';
 import { removeDiacritics } from '@/lib/utils';
@@ -166,21 +167,9 @@ async function learnProduct(
   }
 
   try {
-    const [product] = await db
-      .insert(products)
-      .values({ name, categoryId, familyId, usageCount: 1 })
-      .onConflictDoUpdate({
-        target: [products.name, products.familyId],
-        set: {
-          // A category picked by hand in the meantime wins over the guess.
-          categoryId: sql`COALESCE(${products.categoryId}, excluded.category_id)`,
-          usageCount: sql`${products.usageCount} + 1`,
-        },
-      })
-      .returning({ id: products.id });
-
-    if (embedding && product) {
-      await saveProductEmbedding(product.id, embedding);
+    const productId = await saveLearnedProduct({ familyId, name, categoryId });
+    if (embedding && productId) {
+      await saveProductEmbedding(productId, embedding);
     }
   } catch (err) {
     console.error('[learnProduct] Saving product failed:', err);

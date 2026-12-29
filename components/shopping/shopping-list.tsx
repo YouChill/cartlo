@@ -202,9 +202,9 @@ export function ShoppingList({
     );
 
   const handleQuantityChange = async (id: string, quantity: number) => {
-    setListError(null);
     const result = await settle(updateQuantity(id, quantity));
-    if (!result.success) setListError(result.error ?? 'Wystąpił błąd');
+    // Set on success too: after quick clicks an earlier failure may be over.
+    setListError(result.success ? null : (result.error ?? 'Wystąpił błąd'));
   };
 
   const handleClearChecked = () =>

@@ -30,6 +30,41 @@ export async function findKnownProduct(
   return product ?? null;
 }
 
+const isFamilyProduct = (familyId: string, name: string) =>
+  and(
+    eq(products.familyId, familyId),
+    sql`lower(${products.name}) = lower(${name})`,
+  );
+
+/**
+ * Save a product seen for the first time, with a guessed category. If it was
+ * created in the meantime, count the use and keep a category it already has.
+ */
+export async function saveLearnedProduct(params: {
+  familyId: string;
+  name: string;
+  categoryId: string | null;
+}): Promise<string | null> {
+  const { familyId, name, categoryId } = params;
+
+  const [inserted] = await db
+    .insert(products)
+    .values({ name, categoryId, familyId, usageCount: 1 })
+    .onConflictDoNothing()
+    .returning({ id: products.id });
+  if (inserted) return inserted.id;
+
+  const [updated] = await db
+    .update(products)
+    .set({
+      categoryId: sql`COALESCE(${products.categoryId}, ${categoryId}::uuid)`,
+      usageCount: sql`${products.usageCount} + 1`,
+    })
+    .where(isFamilyProduct(familyId, name))
+    .returning({ id: products.id });
+  return updated?.id ?? null;
+}
+
 /**
  * Set the category a family uses for a product, creating the family's own row
  * when there is none. Never touches the global product, which other families
@@ -46,12 +81,7 @@ export async function setFamilyProductCategory(params: {
     db
       .update(products)
       .set({ categoryId })
-      .where(
-        and(
-          eq(products.familyId, familyId),
-          sql`lower(${products.name}) = lower(${name})`,
-        ),
-      )
+      .where(isFamilyProduct(familyId, name))
       .returning({ id: products.id });
 
   const [updated] = await update();
