@@ -140,6 +140,10 @@ export const products = pgTable(
     uniqueIndex('products_global_name_uq')
       .on(sql`lower(${table.name})`)
       .where(sql`${table.familyId} IS NULL`),
+    // Same for a family's own products: "Hummus" and "hummus" are one product.
+    uniqueIndex('products_family_name_uq')
+      .on(sql`lower(${table.name})`, table.familyId)
+      .where(sql`${table.familyId} IS NOT NULL`),
     // Autocomplete matches with `name ILIKE '%…%'`, which no B-tree index can
     // serve. Requires the pg_trgm extension — created in
     // drizzle/migration_products_search_idx.sql.

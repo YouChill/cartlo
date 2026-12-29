@@ -12,6 +12,7 @@ import {
   addProduct,
   clearCheckedItems,
   toggleShoppingItem,
+  updateQuantity,
 } from '@/app/(app)/actions';
 import { saveListSnapshot } from '@/lib/shopping/list-snapshot';
 import { useRealtimeShoppingList } from '@/hooks/use-realtime-shopping-list';
@@ -200,6 +201,12 @@ export function ShoppingList({
       () => toggleShoppingItem(id, isChecked),
     );
 
+  const handleQuantityChange = async (id: string, quantity: number) => {
+    const result = await settle(updateQuantity(id, quantity));
+    // Set on success too: after quick clicks an earlier failure may be over.
+    setListError(result.success ? null : (result.error ?? 'Wystąpił błąd'));
+  };
+
   const handleClearChecked = () =>
     runOptimistic({ type: 'clear-checked' }, clearCheckedItems);
 
@@ -306,6 +313,9 @@ export function ShoppingList({
                     memberNames={memberNames}
                     isUncategorized={isUncategorized}
                     onToggle={(checked) => handleToggle(item.id, checked)}
+                    onQuantityChange={(quantity) =>
+                      handleQuantityChange(item.id, quantity)
+                    }
                     categories={
                       isUncategorized
                         ? categories.map((c) => ({

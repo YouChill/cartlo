@@ -2,7 +2,7 @@
 
 import { useOptimistic, useState, useTransition } from 'react';
 import { Check, Minus, Plus } from 'lucide-react';
-import { classifyProduct, updateQuantity } from '@/app/(app)/actions';
+import { classifyProduct } from '@/app/(app)/actions';
 import { CategoryPicker } from './category-picker';
 import { useProductCatalog } from './product-catalog-provider';
 
@@ -25,6 +25,8 @@ type ShoppingItemProps = {
   memberNames: Record<string, string>;
   isUncategorized?: boolean;
   onToggle: (isChecked: boolean) => void;
+  /** Must not reject: a rejection here would take down the whole list. */
+  onQuantityChange: (quantity: number) => Promise<void>;
   categories?: CategoryData[];
 };
 
@@ -68,6 +70,7 @@ export function ShoppingItem({
   memberNames,
   isUncategorized,
   onToggle,
+  onQuantityChange,
   categories,
 }: ShoppingItemProps) {
   const [isPending, startTransition] = useTransition();
@@ -86,7 +89,7 @@ export function ShoppingItem({
     const newQty = parseFloat((optimisticQuantity + step).toFixed(2));
     startQtyTransition(async () => {
       setOptimisticQuantity(newQty);
-      await updateQuantity(id, newQty);
+      await onQuantityChange(newQty);
     });
   };
 
@@ -96,7 +99,7 @@ export function ShoppingItem({
     const newQty = parseFloat(Math.max(minQuantity, optimisticQuantity - step).toFixed(2));
     startQtyTransition(async () => {
       setOptimisticQuantity(newQty);
-      await updateQuantity(id, newQty);
+      await onQuantityChange(newQty);
     });
   };
 

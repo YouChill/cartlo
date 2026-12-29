@@ -5,10 +5,11 @@ import { after } from 'next/server';
 import { eq, and } from 'drizzle-orm';
 import { getCurrentUserId } from '@/lib/auth';
 import { db } from '@/lib/db';
-import { profiles, shoppingItems, products } from '@/lib/db/schema';
+import { profiles, shoppingItems } from '@/lib/db/schema';
 import { isCategoryVisibleToFamily } from '@/lib/db/scope';
 import { notifyListUpdate } from '@/lib/pusher/server';
 import { rateLimit } from '@/lib/rate-limit';
+import { setFamilyProductCategory } from '@/lib/shopping/family-products';
 import { addShoppingItem, updateShoppingItem } from '@/lib/shopping/service';
 import {
   isEmbeddingConfigured,
@@ -159,26 +160,18 @@ export async function classifyProduct(
   // FAMILY-SCOPED product override — never mutate a global (family_id IS NULL)
   // product, which would change categorization for every other family.
   try {
-    const [upserted] = await db
-      .insert(products)
-      .values({
-        name: productName,
-        categoryId,
-        familyId: profile.familyId,
-        usageCount: 1,
-      })
-      .onConflictDoUpdate({
-        target: [products.name, products.familyId],
-        set: { categoryId },
-      })
-      .returning({ id: products.id });
+    const productId = await setFamilyProductCategory({
+      familyId: profile.familyId,
+      name: productName,
+      categoryId,
+    });
 
     // Generate/refresh embedding for this product (non-blocking)
-    if (isEmbeddingConfigured() && upserted) {
+    if (isEmbeddingConfigured() && productId) {
       const familyId = profile.familyId;
       after(async () => {
         if (!(await rateLimit('learnProduct', familyId)).ok) return;
-        await upsertProductEmbedding(upserted.id, productName).catch((err) =>
+        await upsertProductEmbedding(productId, productName).catch((err) =>
           console.error('[classifyProduct] Embedding failed:', err),
         );
       });
@@ -216,7 +209,7 @@ export async function updateQuantity(
     return { success: false, error: 'Nie należysz do rodziny' };
   }
 
-  await updateShoppingItem({
+  const item = await updateShoppingItem({
     familyId: profile.familyId,
     itemId,
     patch: { quantity: newQuantity },
@@ -224,7 +217,9 @@ export async function updateQuantity(
   });
 
   revalidatePath('/');
-  return { success: true };
+  return item
+    ? { success: true }
+    : { success: false, error: 'Tej pozycji nie ma już na liście' };
 }
 
 export async function clearCheckedItems(): Promise<{
