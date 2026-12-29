@@ -16,9 +16,7 @@ export function isSchemaOutOfDateError(err: unknown): boolean {
 }
 
 export const SCHEMA_OUT_OF_DATE_MESSAGE =
-  'Baza danych nie ma jeszcze wymaganych zmian. Wykonaj zaległe migracje ' +
-  'z katalogu drizzle/ (login_disabled, password_reset, ' +
-  'session_version_rate_limits).';
+  'Baza danych nie ma jeszcze wymaganych zmian. Uruchom npm run db:migrate.';
 
 /** How long a reset link stays valid. */
 export const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000; // 1 hour
