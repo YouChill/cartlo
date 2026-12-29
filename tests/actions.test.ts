@@ -229,9 +229,15 @@ describe('templates', () => {
     });
     expect(await getTemplates()).toEqual([]);
 
-    await importTemplate({ name: 'Dobry', items: [good] });
+    const text = { product_name: 'Ser', quantity: '2.5' as unknown as number };
+    await importTemplate({ name: 'Dobry', items: [good, text] });
     expect(await getTemplates()).toMatchObject([
-      { items: [{ category_id: dairy, quantity: 1, unit: 'l' }] },
+      {
+        items: [
+          { category_id: dairy, quantity: 1, unit: 'l' },
+          { product_name: 'Ser', quantity: 2.5 },
+        ],
+      },
     ]);
   });
 

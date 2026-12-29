@@ -123,7 +123,8 @@ pozycja o tej nazwie już istnieje. `DELETE` zwraca `{ "deleted": true }`.
 Produkt jest na aktywnej liście tylko raz, dlatego `PATCH`:
 
 - z `is_checked: false`, gdy ten sam produkt dodano już ponownie, usuwa starą
-  pozycję i zwraca tę aktywną (z **innym `id`** i jej ilością),
+  pozycję i zwraca tę aktywną (z **innym `id`** i jej ilością); stare `id`
+  przestaje istnieć, więc powtórzenie tego samego żądania zwróci `404`,
 - ze zmianą nazwy na taką, która już jest na liście, zwraca `409` z `item_id`.
 
 `POST /items/bulk` pomija duplikaty (względem aktywnej listy i wewnątrz

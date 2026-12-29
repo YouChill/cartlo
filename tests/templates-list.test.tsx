@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -24,6 +25,23 @@ vi.mock('@/app/(app)/templates/actions', () => ({
   reorderTemplateItems: vi.fn(),
   importTemplate: vi.fn(),
 }));
+
+// jsdom has no layout to drag in, so tests end a drag by hand.
+const drag = vi.hoisted(() => ({
+  end: (() => {}) as (event: unknown) => void,
+}));
+vi.mock('@dnd-kit/core', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@dnd-kit/core')>();
+  return {
+    ...original,
+    DndContext: (props: React.ComponentProps<typeof original.DndContext>) => {
+      drag.end = props.onDragEnd as typeof drag.end;
+      return props.children;
+    },
+  };
+});
+const move = (from: string, to: string) =>
+  act(() => drag.end({ active: { id: from }, over: { id: to } }));
 
 const item = (id: string, name: string) => ({
   id,
@@ -100,3 +118,36 @@ it.each(Object.keys(steps))(
     expect(screen.getAllByText('szt')[0].className).toContain('bg-mint-500');
   },
 );
+
+const order = () =>
+  screen.getAllByText(/^(Mleko|Chleb)$/).map((el) => el.textContent);
+
+it('puts products back when a new order is not saved', async () => {
+  move('a', 'b');
+  expect(order()).toEqual(['Chleb', 'Mleko']);
+  await screen.findByRole('alert');
+  await waitFor(() => expect(order()).toEqual(['Mleko', 'Chleb']));
+});
+
+it('undoing the order keeps changes saved in the meantime', async () => {
+  let fail = () => {};
+  vi.mocked(actions.reorderTemplateItems).mockReturnValue(
+    new Promise((_, reject) => {
+      fail = () => reject(new TypeError('Failed to fetch'));
+    }),
+  );
+  vi.mocked(actions.updateTemplateItem).mockResolvedValue({ success: true });
+  vi.mocked(actions.removeTemplateItem).mockResolvedValue({ success: true });
+
+  move('a', 'b');
+  move('b', 'a'); // ignored while the first one is being saved
+  expect(actions.reorderTemplateItems).toHaveBeenCalledTimes(1);
+  click('Zwiększ ilość'); // Chleb: 4
+  fireEvent.click(screen.getAllByLabelText('Usuń produkt z szablonu')[1]);
+  await waitFor(() => expect(order()).toEqual(['Chleb']));
+
+  await act(async () => fail());
+  await screen.findByRole('alert');
+  expect(order()).toEqual(['Chleb']);
+  expect(screen.getByText('4')).toBeTruthy();
+});

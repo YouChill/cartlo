@@ -25,6 +25,7 @@ import {
   createUser,
   db,
   listItems,
+  pg,
 } from './helpers/db';
 
 let familyId: string;
@@ -239,6 +240,27 @@ describe('one active item per product (#77)', () => {
     expect(await listItems(familyId)).toMatchObject([
       { id: current.id, quantity: '7.00' },
     ]);
+  });
+
+  it('never deletes an item that became active during the merge', async () => {
+    const { old, current } = await checkedThenAddedAgain();
+    // Right after the merge touches the newer item, someone else checks that
+    // one and unchecks the old one.
+    vi.mocked(notifyListUpdate).mockImplementationOnce(() => {
+      const queue = (sqlText: string) => void pg.query(sqlText);
+      queue(
+        `UPDATE shopping_items SET is_checked = true WHERE id = '${current.id}'`,
+      );
+      queue(
+        `UPDATE shopping_items SET is_checked = false WHERE id = '${old.id}'`,
+      );
+    });
+    expect(await update(old.id, { isChecked: false })).toMatchObject({
+      ok: true,
+      item: { id: old.id },
+    });
+    const active = (await listItems(familyId)).filter((i) => !i.isChecked);
+    expect(active).toMatchObject([{ id: old.id }]);
   });
 
   it('checking the same product twice keeps both', async () => {

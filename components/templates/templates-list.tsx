@@ -144,7 +144,7 @@ export function TemplatesList({
       return;
     }
 
-    if (!parsed.name?.trim()) {
+    if (typeof parsed?.name !== 'string' || !parsed.name.trim()) {
       setImportError('Brak nazwy szablonu w JSON (pole "name")');
       return;
     }
@@ -231,12 +231,21 @@ export function TemplatesList({
     setTemplatesList((prev) => [...prev, newTemplate]);
   };
 
-  const handleReorderItems = (
-    templateId: string,
-    items: TemplateItemData[],
-  ) => {
+  // Takes only the order: the products themselves may have changed meanwhile.
+  const handleReorderItems = (templateId: string, itemIds: string[]) => {
+    const position = new Map(itemIds.map((id, index) => [id, index]));
+    const at = (item: TemplateItemData) => position.get(item.id) ?? Infinity;
     setTemplatesList((prev) =>
-      prev.map((t) => (t.id === templateId ? { ...t, items } : t)),
+      prev.map((t) =>
+        t.id === templateId
+          ? {
+              ...t,
+              items: [...t.items].sort((a, b) =>
+                at(a) === at(b) ? 0 : at(a) - at(b),
+              ),
+            }
+          : t,
+      ),
     );
   };
 
@@ -543,7 +552,7 @@ function TemplateCard({
   onRemoveItem: (itemId: string) => void;
   onEditItem: (itemId: string, updatedItem: Partial<TemplateItemData>) => void;
   onDuplicate: (newTemplate: TemplateData) => void;
-  onReorderItems: (items: TemplateItemData[]) => void;
+  onReorderItems: (itemIds: string[]) => void;
 }) {
   const [isExpanded, setIsExpanded] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -623,37 +632,28 @@ function TemplateCard({
       const result = await settle(sortTemplateItemsByCategory(template.id));
       showFailure(result);
       if ('sortedIds' in result && result.sortedIds) {
-        // Reorder items locally based on returned sorted IDs
-        const itemMap = new Map(template.items.map((i) => [i.id, i]));
-        const sorted = result.sortedIds
-          .map((id) => itemMap.get(id))
-          .filter(Boolean) as TemplateItemData[];
-        onReorderItems(sorted);
+        onReorderItems(result.sortedIds);
       }
     });
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
-    if (!over || active.id === over.id) return;
+    if (isPending || !over || active.id === over.id) return;
 
     const oldIndex = template.items.findIndex((i) => i.id === active.id);
     const newIndex = template.items.findIndex((i) => i.id === over.id);
 
     if (oldIndex === -1 || newIndex === -1) return;
 
-    const reordered = arrayMove(template.items, oldIndex, newIndex);
-    onReorderItems(reordered);
+    const previousIds = template.items.map((i) => i.id);
+    const newIds = arrayMove(previousIds, oldIndex, newIndex);
+    onReorderItems(newIds);
 
     // Persist to server
     startTransition(async () => {
-      const result = await settle(
-        reorderTemplateItems(
-          template.id,
-          reordered.map((i) => i.id),
-        ),
-      );
-      if (!result.success) onReorderItems(template.items);
+      const result = await settle(reorderTemplateItems(template.id, newIds));
+      if (!result.success) onReorderItems(previousIds);
       showFailure(result);
     });
   };
@@ -825,6 +825,8 @@ function TemplateCard({
                 <SortableContext
                   items={template.items.map((i) => i.id)}
                   strategy={verticalListSortingStrategy}
+                  // One order at a time, so that undoing one stays simple
+                  disabled={isPending}
                 >
                   <div>
                     {template.items.map((item) => (

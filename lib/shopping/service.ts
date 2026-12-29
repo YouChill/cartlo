@@ -152,6 +152,9 @@ async function findActiveItem(
   return item;
 }
 
+/** Tries before giving up on a product that several people keep changing. */
+const MAX_ATTEMPTS = 5;
+
 function isUniqueViolation(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as { code?: string; cause?: unknown };
@@ -242,8 +245,8 @@ export async function addShoppingItem(params: {
     categoryId = await learnProduct(trimmed, familyId);
   }
 
-  const [[item]] = await Promise.all([
-    db
+  const insertItem = async () => {
+    const [row] = await db
       .insert(shoppingItems)
       .values({
         id: params.id,
@@ -255,7 +258,12 @@ export async function addShoppingItem(params: {
         addedBy: profileId,
       })
       .onConflictDoNothing()
-      .returning(),
+      .returning();
+    return row as ShoppingItemRow | undefined;
+  };
+
+  let [item] = await Promise.all([
+    insertItem(),
     // Atomic increment — avoids the lost-update race of read-then-write.
     knownProduct
       ? db
@@ -265,12 +273,15 @@ export async function addShoppingItem(params: {
       : null,
   ]);
 
-  if (!item) {
-    // Someone added the same product since the check above.
+  // Someone added the same product since the check above. If theirs is already
+  // gone again, there is room for ours after all.
+  for (let attempt = 2; !item; attempt++) {
     const winner = await findActiveItem(familyId, trimmed);
-    if (!winner) throw new Error('Item was neither added nor found');
-    return { ok: false, error: 'duplicate', itemId: winner.id };
+    if (winner) return { ok: false, error: 'duplicate', itemId: winner.id };
+    if (attempt > MAX_ATTEMPTS) throw new Error('Item could not be added');
+    item = await insertItem();
   }
+  const added = item;
 
   notifyListUpdate(familyId);
 
@@ -283,7 +294,7 @@ export async function addShoppingItem(params: {
         .set({ categoryId: detected })
         .where(
           and(
-            eq(shoppingItems.id, item.id),
+            eq(shoppingItems.id, added.id),
             eq(shoppingItems.familyId, familyId),
             isNull(shoppingItems.categoryId),
           ),
@@ -292,7 +303,7 @@ export async function addShoppingItem(params: {
     });
   }
 
-  return { ok: true, item };
+  return { ok: true, item: added };
 }
 
 export type UpdateItemResult =
@@ -319,18 +330,22 @@ type UpdateItemParams = {
 export async function updateShoppingItem(
   params: UpdateItemParams,
 ): Promise<UpdateItemResult> {
-  try {
-    return await tryUpdateItem(params);
-  } catch (err) {
-    // The same product appeared between the check and the write; look again.
-    if (isUniqueViolation(err)) return tryUpdateItem(params);
-    throw err;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      const result = await tryUpdateItem(params);
+      if (result) return result;
+    } catch (err) {
+      // The same product appeared between the check and the write.
+      if (!isUniqueViolation(err)) throw err;
+    }
   }
+  throw new Error('Item kept changing, giving up');
 }
 
+/** Returns null when the list changed underneath and the caller should retry. */
 async function tryUpdateItem(
   params: UpdateItemParams,
-): Promise<UpdateItemResult> {
+): Promise<UpdateItemResult | null> {
   const { familyId, itemId, patch, actorProfileId } = params;
   const own = and(
     eq(shoppingItems.id, itemId),
@@ -362,9 +377,16 @@ async function tryUpdateItem(
         patch: { quantity, unit, categoryId, isChecked: false },
       });
       // Gone in the meantime, so there is nothing to merge with any more.
-      if (!merged.ok) return tryUpdateItem(params);
+      if (!merged?.ok) return null;
 
-      await db.delete(shoppingItems).where(own);
+      // Only while it is still checked: someone may have unchecked it since,
+      // making it the active item, and deleting that would lose the product.
+      const deleted = await db
+        .delete(shoppingItems)
+        .where(and(own, eq(shoppingItems.isChecked, true)))
+        .returning({ id: shoppingItems.id });
+      if (deleted.length === 0) return null;
+
       notifyListUpdate(familyId);
       return merged;
     }

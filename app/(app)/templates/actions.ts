@@ -759,6 +759,12 @@ export type ImportTemplatePayload = {
 
 const MAX_IMPORT_ITEMS = 500;
 
+/** Files are often written by hand: accept "2" as 2, and no amount as 1. */
+function parseImportQuantity(value: unknown): unknown {
+  if (value == null || value === '') return 1;
+  return typeof value === 'string' ? Number(value) : value;
+}
+
 export async function importTemplate(
   payload: ImportTemplatePayload,
 ): Promise<{ success: boolean; error?: string; template?: TemplateData }> {
@@ -781,7 +787,7 @@ export async function importTemplate(
   const badIndex = payload.items.findIndex(
     (item) =>
       !parseName(item?.product_name) ||
-      (item.quantity != null && !isValidQuantity(item.quantity)),
+      !isValidQuantity(parseImportQuantity(item.quantity)),
   );
   if (badIndex !== -1)
     return {
@@ -850,13 +856,13 @@ export async function importTemplate(
         : null;
 
     const unit = isValidUnit(item.unit) ? item.unit : 'szt';
-    const quantity = item.quantity ?? 1;
+    const quantity = parseImportQuantity(item.quantity);
 
     return {
       templateId: template.id,
       productName,
       categoryId: matchedCategory?.id ?? null,
-      quantity: quantity.toString(),
+      quantity: String(quantity),
       unit,
       sortOrder: index,
     };
