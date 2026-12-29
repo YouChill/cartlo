@@ -88,14 +88,23 @@ export function matchCategoryByName(
   );
 }
 
-/** Display names of family members keyed by profile id. */
+/**
+ * Display names keyed by profile id: family members, and anyone who left but
+ * still has something on the list.
+ */
 export async function getMemberNames(
   familyId: string,
 ): Promise<Record<string, string>> {
   const members = await db
     .select({ id: profiles.id, displayName: profiles.displayName })
     .from(profiles)
-    .where(eq(profiles.familyId, familyId));
+    .where(
+      sql`${profiles.familyId} = ${familyId} OR ${profiles.id} IN (
+        SELECT added_by FROM shopping_items WHERE family_id = ${familyId}
+        UNION
+        SELECT checked_by FROM shopping_items WHERE family_id = ${familyId}
+      )`,
+    );
 
   const names: Record<string, string> = {};
   members.forEach((m) => {

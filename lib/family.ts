@@ -1,7 +1,8 @@
-import { and, asc, eq, isNull, ne, notExists, sql } from 'drizzle-orm';
+import { asc, eq, isNull, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { db } from '@/lib/db';
-import { apiKeys, families, profiles, users } from '@/lib/db/schema';
+import { atomically } from '@/lib/db/atomically';
+import { families, profiles, users } from '@/lib/db/schema';
 
 export type FamilyMember = {
   id: string;
@@ -11,6 +12,40 @@ export type FamilyMember = {
 };
 
 export const newInviteCode = () => nanoid(8);
+
+// Who is in a family changes only while its row is locked. Joining waits for
+// that too: the foreign key in profiles needs the row. So conditions checked
+// after this statement hold until the transaction ends.
+export const lockFamily = (familyId: string) =>
+  sql`SELECT 1 FROM families WHERE id = ${familyId} FOR UPDATE`;
+
+export const isMember = (familyId: string, userId: string) => sql`EXISTS (
+  SELECT 1 FROM profiles WHERE id = ${userId} AND family_id = ${familyId}
+)`;
+
+const hasOtherPeople = (familyId: string, userId: string) => sql`EXISTS (
+  SELECT 1 FROM profiles p JOIN users u ON u.id = p.id
+  WHERE p.family_id = ${familyId} AND p.id <> ${userId} AND NOT u.login_disabled
+)`;
+
+/**
+ * The family a user is in, or null. One query, so someone removed meanwhile
+ * can't be shown the invite code that replaced theirs.
+ */
+export async function getFamilyOf(userId: string) {
+  const [family] = await db
+    .select({
+      id: families.id,
+      name: families.name,
+      inviteCode: families.inviteCode,
+      adminId: families.adminId,
+    })
+    .from(profiles)
+    .innerJoin(families, eq(families.id, profiles.familyId))
+    .where(eq(profiles.id, userId))
+    .limit(1);
+  return family ?? null;
+}
 
 /** Everyone in the family, longest-standing first. */
 export async function getFamilyMembers(
@@ -26,7 +61,8 @@ export async function getFamilyMembers(
     .innerJoin(users, eq(users.id, profiles.id))
     .where(eq(profiles.familyId, familyId))
     .orderBy(
-      sql`${profiles.joinedAt} ASC NULLS LAST`,
+      // Unknown for those who joined before it was recorded
+      sql`coalesce(${profiles.joinedAt}, ${profiles.createdAt})`,
       asc(profiles.createdAt),
       asc(profiles.id),
     );
@@ -45,90 +81,49 @@ export function findAdminId(
   return (recorded ?? people.at(0))?.id ?? null;
 }
 
+export type JoinResult = 'joined' | 'has_family' | 'no_such_family';
+
 /**
- * Put a user in a family, unless they already have one. Returns whether it
- * happened. Creates the profile if registration failed before saving it.
+ * Put a user in a family, unless they already have one. Creates the profile
+ * if registration failed before saving it.
  */
 export async function assignFamily(params: {
   userId: string;
   familyId: string;
   displayName: string;
-}): Promise<boolean> {
+}): Promise<JoinResult> {
   const { userId, familyId, displayName } = params;
   const joinedAt = new Date();
-  const assigned = await db
-    .insert(profiles)
-    .values({ id: userId, familyId, displayName, joinedAt })
-    .onConflictDoUpdate({
-      target: profiles.id,
-      set: { familyId, displayName, joinedAt },
-      setWhere: isNull(profiles.familyId),
-    })
-    .returning({ id: profiles.id });
-  return assigned.length > 0;
-}
-
-/** Take someone out of the family; their items and templates stay. */
-async function detach(familyId: string, userId: string): Promise<boolean> {
-  // Otherwise they would be admin again if they ever came back.
-  await db
-    .update(families)
-    .set({ adminId: null })
-    .where(and(eq(families.id, familyId), eq(families.adminId, userId)));
-
-  const detached = await db
-    .update(profiles)
-    .set({ familyId: null, joinedAt: null })
-    .where(and(eq(profiles.id, userId), eq(profiles.familyId, familyId)))
-    .returning({ id: profiles.id });
-  return detached.length > 0;
-}
-
-/**
- * Delete the family with its list, templates and own categories, unless
- * someone other than `exceptUserId` is still in it.
- */
-async function deleteFamilyIfEmpty(
-  familyId: string,
-  exceptUserId?: string,
-): Promise<boolean> {
-  // The agent's account is only of use to this family.
-  const agents = (await getFamilyMembers(familyId)).filter((m) => m.isAgent);
-
-  const deleted = await db
-    .delete(families)
-    .where(
-      and(
-        eq(families.id, familyId),
-        notExists(
-          db
-            .select({ one: sql`1` })
-            .from(profiles)
-            .innerJoin(users, eq(users.id, profiles.id))
-            .where(
-              and(
-                eq(profiles.familyId, familyId),
-                eq(users.loginDisabled, false),
-                exceptUserId ? ne(profiles.id, exceptUserId) : undefined,
-              ),
-            ),
-        ),
-      ),
-    )
-    .returning({ id: families.id });
-  if (deleted.length === 0) return false;
-
-  for (const agent of agents) {
-    await db.delete(users).where(eq(users.id, agent.id));
+  try {
+    const assigned = await db
+      .insert(profiles)
+      .values({ id: userId, familyId, displayName, joinedAt })
+      .onConflictDoUpdate({
+        target: profiles.id,
+        set: { familyId, displayName, joinedAt },
+        setWhere: isNull(profiles.familyId),
+      })
+      .returning({ id: profiles.id });
+    return assigned.length > 0 ? 'joined' : 'has_family';
+  } catch (err) {
+    // The last person deleted the family a moment ago.
+    if (isForeignKeyViolation(err)) return 'no_such_family';
+    throw err;
   }
-  return true;
+}
+
+function isForeignKeyViolation(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: string; cause?: unknown };
+  return e.code === '23503' || isForeignKeyViolation(e.cause);
 }
 
 export type LeaveResult = 'left' | 'deleted' | 'needs_confirmation';
 
 /**
- * Leave the family. The last person takes the family with them, so that needs
- * `deleteFamily`, set only after they were told what will be lost.
+ * Leave the family; items and templates stay. The last person takes the
+ * family with them, so that needs `deleteFamily`, set only after they were
+ * told what will be lost. While others remain it has no effect.
  */
 export async function leaveFamily(params: {
   familyId: string;
@@ -136,20 +131,30 @@ export async function leaveFamily(params: {
   deleteFamily: boolean;
 }): Promise<LeaveResult> {
   const { familyId, userId, deleteFamily } = params;
-  const members = await getFamilyMembers(familyId);
-  const isLast = !members.some((m) => !m.isAgent && m.id !== userId);
+  const others = hasOtherPeople(familyId, userId);
+  // Fails after the user has left below, so that never deletes anything.
+  const isLast = sql`${isMember(familyId, userId)} AND NOT ${others}`;
 
-  if (isLast) {
-    if (!deleteFamily) return 'needs_confirmation';
-    if (await deleteFamilyIfEmpty(familyId, userId)) return 'deleted';
-    // Someone joined just now: leave the family to them.
-  }
+  const [, , , , deleted, stillMember] = await atomically([
+    lockFamily(familyId),
+    // Otherwise they would be admin again if they ever came back.
+    sql`UPDATE families SET admin_id = NULL
+        WHERE id = ${familyId} AND admin_id = ${userId} AND ${others}`,
+    sql`UPDATE profiles SET family_id = NULL, joined_at = NULL
+        WHERE id = ${userId} AND family_id = ${familyId} AND ${others}`,
+    // The agent's account is only of use to this family.
+    sql`DELETE FROM users
+        WHERE ${deleteFamily} AND ${isLast} AND login_disabled
+          AND id IN (SELECT id FROM profiles WHERE family_id = ${familyId})`,
+    // Takes the list, templates, API keys and own categories along.
+    sql`DELETE FROM families
+        WHERE ${deleteFamily} AND ${isLast} AND id = ${familyId}
+        RETURNING id`,
+    sql`SELECT 1 WHERE ${isMember(familyId, userId)}`,
+  ]);
 
-  await detach(familyId, userId);
-  // The last two may leave at the same moment, each seeing the other. Nobody
-  // could get back in, so don't keep the data.
-  await deleteFamilyIfEmpty(familyId);
-  return 'left';
+  if (deleted.length > 0) return 'deleted';
+  return stillMember.length > 0 ? 'needs_confirmation' : 'left';
 }
 
 export type AdminActionResult = 'ok' | 'not_admin' | 'not_member';
@@ -160,15 +165,14 @@ async function checkAdminAction(
   actorId: string,
   memberId: string,
 ): Promise<AdminActionResult> {
-  const [[family], members] = await Promise.all([
-    db
-      .select({ adminId: families.adminId })
-      .from(families)
-      .where(eq(families.id, familyId))
-      .limit(1),
+  const [family, members] = await Promise.all([
+    getFamilyOf(actorId),
     getFamilyMembers(familyId),
   ]);
-  if (!family || findAdminId(family.adminId, members) !== actorId) {
+  if (
+    family?.id !== familyId ||
+    findAdminId(family.adminId, members) !== actorId
+  ) {
     return 'not_admin';
   }
   const isOtherPerson = members.some(
@@ -178,8 +182,8 @@ async function checkAdminAction(
 }
 
 /**
- * Remove someone from the family. The invite code changes first, so they
- * can't come back with the old link.
+ * Remove someone from the family. The invite code changes with it, so they
+ * can't come back with the old link or see the new one.
  */
 export async function removeMember(params: {
   familyId: string;
@@ -191,17 +195,20 @@ export async function removeMember(params: {
   const check = await checkAdminAction(familyId, actorId, memberId);
   if (check !== 'ok') return check;
 
-  await db
-    .update(families)
-    .set({ inviteCode: newInviteCode() })
-    .where(eq(families.id, familyId));
-  if (revokeApiKey) {
-    await db
-      .update(apiKeys)
-      .set({ revokedAt: new Date() })
-      .where(and(eq(apiKeys.familyId, familyId), isNull(apiKeys.revokedAt)));
-  }
-  return (await detach(familyId, memberId)) ? 'ok' : 'not_member';
+  const [, removed] = await atomically([
+    lockFamily(familyId),
+    sql`UPDATE profiles SET family_id = NULL, joined_at = NULL
+        WHERE id = ${memberId} AND family_id = ${familyId}
+        RETURNING id`,
+    sql`UPDATE families
+        SET invite_code = ${newInviteCode()},
+            admin_id = NULLIF(admin_id, ${memberId}::uuid)
+        WHERE id = ${familyId}`,
+    sql`UPDATE api_keys SET revoked_at = now()
+        WHERE ${revokeApiKey} AND family_id = ${familyId}
+          AND revoked_at IS NULL`,
+  ]);
+  return removed.length > 0 ? 'ok' : 'not_member';
 }
 
 export async function transferAdmin(params: {
@@ -213,9 +220,11 @@ export async function transferAdmin(params: {
   const check = await checkAdminAction(familyId, actorId, memberId);
   if (check !== 'ok') return check;
 
-  await db
-    .update(families)
-    .set({ adminId: memberId })
-    .where(eq(families.id, familyId));
-  return 'ok';
+  const [, transferred] = await atomically([
+    lockFamily(familyId),
+    sql`UPDATE families SET admin_id = ${memberId}
+        WHERE id = ${familyId} AND ${isMember(familyId, memberId)}
+        RETURNING id`,
+  ]);
+  return transferred.length > 0 ? 'ok' : 'not_member';
 }

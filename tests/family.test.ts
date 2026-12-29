@@ -1,5 +1,8 @@
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
+import { generateApiKey } from '@/app/(app)/settings/actions';
+import JoinPage from '@/app/(auth)/join/[code]/page';
 import { joinFamily } from '@/app/(auth)/join/[code]/actions';
 import {
   leaveFamily,
@@ -19,8 +22,14 @@ import {
   templates,
   users,
 } from '@/lib/db/schema';
-import { findAdminId, getFamilyMembers } from '@/lib/family';
+import {
+  findAdminId,
+  getFamilyMembers,
+  leaveFamily as leave,
+} from '@/lib/family';
 import { notifyListUpdate } from '@/lib/pusher/server';
+import { getShoppingList } from '@/lib/shopping/service';
+import { ClearListSnapshot } from '@/components/clear-list-snapshot';
 import {
   clearData,
   createCategory,
@@ -314,16 +323,95 @@ describe('managing members', () => {
     expect((await create('Od nowa')).error).toBeNull();
   });
 
-  it('nothing is left when the last two leave at once', async () => {
+  it('of the last two leaving at once, one has to confirm', async () => {
     signInAs(admin);
     await removeMember(third, false);
-    const leave = (userId: string) => {
-      signInAs(userId);
-      return leaveFamily(false);
-    };
-    const results = await Promise.all([leave(admin), leave(second)]);
-    // Either both left, or the later one was told to confirm
-    const remaining = results.filter((r) => !r.success).length;
-    expect(await db.$count(families)).toBe(remaining);
+    const results = await Promise.all(
+      [admin, second].map((userId) =>
+        leave({ familyId, userId, deleteFamily: false }),
+      ),
+    );
+    expect(results.sort()).toEqual(['left', 'needs_confirmation']);
+    expect(await getFamilyMembers(familyId)).toHaveLength(1);
   });
+
+  it('a founder without a recorded date is not outranked', async () => {
+    // As created by the previous version of the app during a deployment
+    await db
+      .update(profiles)
+      .set({ joinedAt: null, createdAt: new Date(Date.UTC(2026, 0, 1)) })
+      .where(eq(profiles.id, third));
+    expect(await currentAdmin()).toBe(third);
+  });
+
+  it('revokes the key when the choice is missing', async () => {
+    await addAgent();
+    signInAs(admin);
+    await removeMember(third, undefined as unknown as boolean);
+    expect(await activeKeys()).toBe(0);
+  });
+
+  it('leaving twice is fine, and other devices are told', async () => {
+    signInAs(admin);
+    expect(await leaveFamily(false)).toEqual({ success: true });
+    expect(await leaveFamily(false)).toEqual({ success: true });
+    expect(notifyListUpdate).toHaveBeenCalledTimes(1);
+
+    signInAs(second);
+    await leaveFamily(false);
+    signInAs(third);
+    vi.mocked(notifyListUpdate).mockClear();
+    await leaveFamily(true);
+    expect(notifyListUpdate).toHaveBeenCalledWith(familyId);
+  });
+
+  it('the list still names someone who left', async () => {
+    signInAs(third);
+    await addProduct('Mleko');
+    await leaveFamily(false);
+    expect((await getShoppingList(familyId)).memberNames[third]).toBe('Ala');
+  });
+
+  it('only members get a new API key', async () => {
+    signInAs(second);
+    expect((await generateApiKey()).success).toBe(true);
+    expect((await generateApiKey()).success).toBe(true);
+    expect(await activeKeys()).toBe(1);
+    signInAs(await createUser(null));
+    expect((await generateApiKey()).success).toBe(false);
+  });
+});
+
+describe('the invite page', () => {
+  const text = async (code: string) =>
+    renderToStaticMarkup(
+      await JoinPage({ params: Promise.resolve({ code }) }),
+    ).replace(/<[^>]+>/g, '');
+
+  it('never tells people to leave the family it invites to', async () => {
+    const ownId = await createFamily('Moja');
+    await createFamily('Inna');
+    const [own, other] = await db.select().from(families);
+    signInAs(await createUser(ownId));
+    expect(await text(own.inviteCode)).toContain('Jesteś w rodzinie „Moja”');
+    expect(await text(own.inviteCode)).not.toContain('odejdź');
+    expect(await text(other.inviteCode)).toContain('najpierw odejdź');
+    signInAs(await createUser(null));
+    expect(await text(other.inviteCode)).toContain('Inna');
+  });
+});
+
+it('pages for people without a family drop the saved list', async () => {
+  await createFamily();
+  const [{ inviteCode }] = await db.select().from(families);
+  signInAs(await createUser(null));
+  const types = (node: unknown): unknown[] => {
+    if (Array.isArray(node)) return node.flatMap(types);
+    if (!node || typeof node !== 'object' || !('props' in node)) return [];
+    const element = node as { type: unknown; props: { children?: unknown } };
+    return [element.type, ...types(element.props.children)];
+  };
+  const params = Promise.resolve({ code: inviteCode });
+  expect(types(await OnboardingPage())).toContain(ClearListSnapshot);
+  expect(types(await JoinPage({ params }))).toContain(ClearListSnapshot);
 });

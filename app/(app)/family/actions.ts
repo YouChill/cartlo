@@ -47,14 +47,16 @@ export async function leaveFamily(
   deleteFamily: boolean,
 ): Promise<Result & { needsConfirmation?: boolean }> {
   const me = await currentMember();
-  if (!me) return NO_FAMILY;
+  // Already out, e.g. a second try after the first answer got lost.
+  if (!me) return { success: true };
 
   const result = await leave({ ...me, deleteFamily: deleteFamily === true });
   if (result === 'needs_confirmation') {
     revalidatePath('/family');
     return { success: false, needsConfirmation: true };
   }
-  if (result === 'left') notifyListUpdate(me.familyId);
+  // Other devices, the user's own included, still show the list.
+  notifyListUpdate(me.familyId);
   return { success: true };
 }
 

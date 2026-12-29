@@ -74,9 +74,12 @@ export async function joinFamily(
     displayName,
   });
 
-  if (!joined) {
+  if (joined !== 'joined') {
     return {
-      error: 'Już należysz do rodziny.',
+      error:
+        joined === 'has_family'
+          ? 'Już należysz do rodziny.'
+          : 'Ta rodzina już nie istnieje.',
       success: false,
       familyName: null,
     };

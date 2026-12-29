@@ -75,7 +75,7 @@ export async function createFamily(
     displayName,
   });
 
-  if (!assigned) {
+  if (assigned !== 'joined') {
     await db.delete(families).where(eq(families.id, family.id));
     return ALREADY_IN_FAMILY;
   }

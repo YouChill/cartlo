@@ -17,20 +17,19 @@ const ala = { id: 'ala', displayName: 'Ala', isAgent: false };
 const ola = { id: 'ola', displayName: 'Ola', isAgent: false };
 const agent = { id: 'agent', displayName: 'Agent', isAgent: true };
 
-const renderFamily = (
-  props: Partial<React.ComponentProps<typeof FamilyClient>> = {},
-) =>
-  render(
-    <FamilyClient
-      name="Kowalscy"
-      inviteCode="kod"
-      members={[ala, ola, agent]}
-      adminId="ala"
-      currentUserId="ala"
-      hasApiKey
-      {...props}
-    />,
-  );
+type Props = Partial<React.ComponentProps<typeof FamilyClient>>;
+const family = (props: Props = {}) => (
+  <FamilyClient
+    name="Kowalscy"
+    inviteCode="kod"
+    members={[ala, ola, agent]}
+    adminId="ala"
+    currentUserId="ala"
+    hasApiKey
+    {...props}
+  />
+);
+const renderFamily = (props?: Props) => render(family(props));
 
 it('offers managing only to the admin, and never for the agent', () => {
   const { unmount } = renderFamily();
@@ -78,4 +77,23 @@ it('never deletes the family when others remain', () => {
   fireEvent.click(screen.getByText('Odejdź z rodziny'));
   fireEvent.click(screen.getByRole('button', { name: 'Odejdź' }));
   expect(leaveFamily).toHaveBeenCalledWith(false);
+});
+
+it('starts over when leaving turns into deleting the family', () => {
+  const { rerender } = renderFamily();
+  fireEvent.click(screen.getByText('Odejdź z rodziny'));
+  expect(screen.queryByRole('checkbox')).toBeNull();
+
+  rerender(family({ members: [ala, agent] }));
+  expect(screen.getByRole('status').textContent).toContain('właśnie odeszły');
+  const button = () =>
+    screen.getByText<HTMLButtonElement>('Usuń wszystko i odejdź');
+  expect(button().disabled).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox'));
+  expect(button().disabled).toBe(false);
+
+  // Agreeing to that does not carry over to another round
+  rerender(family());
+  rerender(family({ members: [ala, agent] }));
+  expect(button().disabled).toBe(true);
 });

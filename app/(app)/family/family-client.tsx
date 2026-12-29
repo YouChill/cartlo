@@ -22,7 +22,7 @@ import {
 } from './actions';
 
 type OpenDialog =
-  | { type: 'leave' }
+  | { type: 'leave'; asLast: boolean }
   | { type: 'remove' | 'transfer'; member: FamilyMember };
 
 export function FamilyClient({
@@ -40,7 +40,14 @@ export function FamilyClient({
   currentUserId: string;
   hasApiKey: boolean;
 }) {
+  const [isOpen, setIsOpen] = useState(false);
+  // Kept while closing, so the dialog doesn't go blank as it fades out
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
+  const openDialog = (next: OpenDialog) => {
+    setDialog(next);
+    setIsOpen(true);
+  };
+  const close = () => setIsOpen(false);
   const isAdmin = adminId === currentUserId;
   const isLast = !members.some((m) => !m.isAgent && m.id !== currentUserId);
 
@@ -82,7 +89,7 @@ export function FamilyClient({
                 <>
                   <button
                     type="button"
-                    onClick={() => setDialog({ type: 'transfer', member })}
+                    onClick={() => openDialog({ type: 'transfer', member })}
                     className="shrink-0 p-2 text-text-tertiary transition-colors hover:text-mint-600"
                     aria-label={`Przekaż rolę admina: ${member.displayName}`}
                   >
@@ -90,7 +97,7 @@ export function FamilyClient({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDialog({ type: 'remove', member })}
+                    onClick={() => openDialog({ type: 'remove', member })}
                     className="shrink-0 p-2 text-text-tertiary transition-colors hover:text-error-text"
                     aria-label={`Usuń z rodziny: ${member.displayName}`}
                   >
@@ -107,7 +114,7 @@ export function FamilyClient({
 
       <section className="mt-8">
         <Button
-          onClick={() => setDialog({ type: 'leave' })}
+          onClick={() => openDialog({ type: 'leave', asLast: isLast })}
           variant="outline"
           className="h-11 w-full rounded-xl border-border text-[15px] font-semibold text-error-text hover:bg-error-bg"
         >
@@ -116,10 +123,7 @@ export function FamilyClient({
         </Button>
       </section>
 
-      <Dialog
-        open={dialog !== null}
-        onOpenChange={(open) => !open && setDialog(null)}
-      >
+      <Dialog open={isOpen} onOpenChange={setIsOpen}>
         <DialogContent>
           {dialog?.type === 'leave' ? (
             // The key starts the form over if this turns into deleting it all
@@ -127,20 +131,18 @@ export function FamilyClient({
               key={String(isLast)}
               familyName={name}
               isLast={isLast}
+              becameLast={isLast && !dialog.asLast}
               passesAdmin={isAdmin}
-              onClose={() => setDialog(null)}
+              onClose={close}
             />
           ) : dialog?.type === 'remove' ? (
             <RemoveForm
               member={dialog.member}
               hasApiKey={hasApiKey}
-              onClose={() => setDialog(null)}
+              onClose={close}
             />
           ) : dialog?.type === 'transfer' ? (
-            <TransferForm
-              member={dialog.member}
-              onClose={() => setDialog(null)}
-            />
+            <TransferForm member={dialog.member} onClose={close} />
           ) : null}
         </DialogContent>
       </Dialog>
@@ -151,11 +153,14 @@ export function FamilyClient({
 function LeaveForm({
   familyName,
   isLast,
+  becameLast,
   passesAdmin,
   onClose,
 }: {
   familyName: string;
   isLast: boolean;
+  /** The others left while this was open, so it now means something else. */
+  becameLast: boolean;
   passesAdmin: boolean;
   onClose: () => void;
 }) {
@@ -169,9 +174,9 @@ function LeaveForm({
       window.location.assign('/onboarding');
       return null;
     }
-    return 'needsConfirmation' in result && result.needsConfirmation
-      ? 'W rodzinie nie ma już nikogo poza Tobą. Przeczytaj nowe ostrzeżenie.'
-      : (result.error ?? 'Wystąpił błąd');
+    // The page reloads its data and this form turns into the one that deletes.
+    if ('needsConfirmation' in result && result.needsConfirmation) return null;
+    return result.error ?? 'Wystąpił błąd';
   };
 
   return (
@@ -180,7 +185,7 @@ function LeaveForm({
       description={
         isLast
           ? `Jesteś ostatnią osobą w rodzinie „${familyName}”. Razem z Tobą zniknie cała rodzina: lista zakupów, szablony i zapamiętane produkty. Tego nie można cofnąć.`
-          : `Stracisz dostęp do listy i szablonów rodziny „${familyName}”. Dodane przez Ciebie produkty zostaną. Wrócić można tylko z nowym zaproszeniem.${
+          : `Stracisz dostęp do listy i szablonów rodziny „${familyName}”. Dodane przez Ciebie produkty zostaną. Wrócić można tylko z zaproszeniem.${
               passesAdmin
                 ? ' Adminem zostanie osoba, która jest w rodzinie najdłużej.'
                 : ''
@@ -191,6 +196,12 @@ function LeaveForm({
       onConfirm={handleLeave}
       onClose={onClose}
     >
+      {becameLast && (
+        <p role="status" className="text-sm font-semibold text-warning-text">
+          Pozostałe osoby właśnie odeszły, więc odejście usunie teraz całą
+          rodzinę.
+        </p>
+      )}
       {isLast && (
         <Checkbox checked={isAware} onChange={setIsAware}>
           Rozumiem, że dane rodziny zostaną bezpowrotnie usunięte
