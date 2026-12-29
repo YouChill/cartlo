@@ -2,15 +2,22 @@
 
 import { redirect } from 'next/navigation';
 import { nanoid } from 'nanoid';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { getCurrentUserId } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { families, profiles } from '@/lib/db/schema';
+import { getUserProfile } from '@/lib/profile';
 
 export type OnboardingFormState = {
   error: string | null;
   inviteCode: string | null;
   familyName: string | null;
+};
+
+const ALREADY_IN_FAMILY: OnboardingFormState = {
+  error: 'Już należysz do rodziny.',
+  inviteCode: null,
+  familyName: null,
 };
 
 export async function createFamily(
@@ -37,20 +44,10 @@ export async function createFamily(
     redirect('/login');
   }
 
-  // Check for duplicate family name (case-insensitive)
-  const [existing] = await db
-    .select({ id: families.id })
-    .from(families)
-    .where(sql`lower(${families.name}) = lower(${familyName})`)
-    .limit(1);
-
-  if (existing) {
-    return {
-      error: 'Rodzina o tej nazwie już istnieje.',
-      inviteCode: null,
-      familyName: null,
-    };
-  }
+  // Moving to a new family would silently cut the user off from their list.
+  // The page redirects such users; this covers an old tab or a second click.
+  const profile = await getUserProfile(userId);
+  if (profile?.familyId) return ALREADY_IN_FAMILY;
 
   // Generate unique invite code (8 chars, url-safe)
   const inviteCode = nanoid(8);
@@ -69,11 +66,17 @@ export async function createFamily(
     };
   }
 
-  // Update profile: assign family_id and display_name
-  await db
+  // Only while there is still no family: two submits may run at once.
+  const assigned = await db
     .update(profiles)
     .set({ familyId: family.id, displayName })
-    .where(eq(profiles.id, userId));
+    .where(and(eq(profiles.id, userId), isNull(profiles.familyId)))
+    .returning({ id: profiles.id });
+
+  if (assigned.length === 0) {
+    await db.delete(families).where(eq(families.id, family.id));
+    return ALREADY_IN_FAMILY;
+  }
 
   return {
     error: null,
