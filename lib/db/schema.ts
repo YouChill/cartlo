@@ -239,5 +239,9 @@ export const shoppingItems = pgTable(
       table.familyId,
       table.isChecked,
     ),
+    // A product is on the list once; checked items may repeat.
+    uniqueIndex('shopping_items_active_name_uq')
+      .on(table.familyId, sql`lower(${table.productName})`)
+      .where(sql`NOT ${table.isChecked}`),
   ],
 );

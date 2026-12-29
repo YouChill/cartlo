@@ -12,6 +12,14 @@ import { rateLimit } from '@/lib/rate-limit';
 import { setFamilyProductCategory } from '@/lib/shopping/family-products';
 import { addShoppingItem, updateShoppingItem } from '@/lib/shopping/service';
 import {
+  NAME_ERROR,
+  QUANTITY_ERROR,
+  UNIT_ERROR,
+  isValidQuantity,
+  isValidUnit,
+  parseName,
+} from '@/lib/shopping/validation';
+import {
   isEmbeddingConfigured,
   upsertProductEmbedding,
 } from '@/lib/embeddings';
@@ -35,7 +43,7 @@ export async function toggleShoppingItem(
     return { success: false, error: 'Nie należysz do rodziny' };
   }
 
-  const item = await updateShoppingItem({
+  const result = await updateShoppingItem({
     familyId: profile.familyId,
     itemId,
     patch: { isChecked },
@@ -43,7 +51,7 @@ export async function toggleShoppingItem(
   });
 
   revalidatePath('/');
-  return item
+  return result.ok
     ? { success: true }
     : { success: false, error: 'Tej pozycji nie ma już na liście' };
 }
@@ -62,10 +70,12 @@ export async function addProduct(
   unit: string = 'szt',
   itemId?: string,
 ): Promise<{ success: boolean; error?: string }> {
-  const trimmed = productName.trim();
-  if (!trimmed) {
-    return { success: false, error: 'Nazwa produktu nie może być pusta' };
+  const name = parseName(productName);
+  if (!name) return { success: false, error: NAME_ERROR };
+  if (!isValidQuantity(quantity)) {
+    return { success: false, error: QUANTITY_ERROR };
   }
+  if (!isValidUnit(unit)) return { success: false, error: UNIT_ERROR };
 
   const userId = await getCurrentUserId();
   if (!userId) {
@@ -85,7 +95,7 @@ export async function addProduct(
   const result = await addShoppingItem({
     familyId: profile.familyId,
     profileId: userId,
-    productName: trimmed,
+    productName: name,
     quantity,
     unit,
     id: itemId && UUID_RE.test(itemId) ? itemId : undefined,
@@ -190,8 +200,8 @@ export async function updateQuantity(
   itemId: string,
   newQuantity: number,
 ): Promise<{ success: boolean; error?: string }> {
-  if (newQuantity <= 0) {
-    return { success: false, error: 'Ilość musi być większa od 0' };
+  if (!isValidQuantity(newQuantity)) {
+    return { success: false, error: QUANTITY_ERROR };
   }
 
   const userId = await getCurrentUserId();
@@ -209,7 +219,7 @@ export async function updateQuantity(
     return { success: false, error: 'Nie należysz do rodziny' };
   }
 
-  const item = await updateShoppingItem({
+  const result = await updateShoppingItem({
     familyId: profile.familyId,
     itemId,
     patch: { quantity: newQuantity },
@@ -217,7 +227,7 @@ export async function updateQuantity(
   });
 
   revalidatePath('/');
-  return item
+  return result.ok
     ? { success: true }
     : { success: false, error: 'Tej pozycji nie ma już na liście' };
 }

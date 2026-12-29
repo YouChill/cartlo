@@ -14,6 +14,14 @@ import {
 import { isCategoryVisibleToFamily } from '@/lib/db/scope';
 import { notifyListUpdate } from '@/lib/pusher/server';
 import { findKnownProduct } from '@/lib/shopping/family-products';
+import {
+  NAME_ERROR,
+  QUANTITY_ERROR,
+  UNIT_ERROR,
+  isValidQuantity,
+  isValidUnit,
+  parseName,
+} from '@/lib/shopping/validation';
 import { removeDiacritics } from '@/lib/utils';
 
 // ---------------------------------------------------------------------------
@@ -158,9 +166,8 @@ export async function getTemplates(): Promise<TemplateData[]> {
 export async function createTemplate(
   name: string,
 ): Promise<{ success: boolean; error?: string; id?: string }> {
-  const trimmed = name.trim();
-  if (!trimmed)
-    return { success: false, error: 'Nazwa szablonu nie może być pusta' };
+  const trimmed = parseName(name);
+  if (!trimmed) return { success: false, error: NAME_ERROR };
 
   const userId = await getCurrentUserId();
   if (!userId) return { success: false, error: 'Nie jesteś zalogowany' };
@@ -219,9 +226,8 @@ export async function renameTemplate(
   templateId: string,
   name: string,
 ): Promise<{ success: boolean; error?: string }> {
-  const trimmed = name.trim();
-  if (!trimmed)
-    return { success: false, error: 'Nazwa szablonu nie może być pusta' };
+  const trimmed = parseName(name);
+  if (!trimmed) return { success: false, error: NAME_ERROR };
 
   const userId = await getCurrentUserId();
   if (!userId) return { success: false, error: 'Nie jesteś zalogowany' };
@@ -390,9 +396,8 @@ export async function addTemplateItem(
   id?: string;
   unit?: string;
 }> {
-  const trimmed = productName.trim();
-  if (!trimmed)
-    return { success: false, error: 'Nazwa produktu nie może być pusta' };
+  const trimmed = parseName(productName);
+  if (!trimmed) return { success: false, error: NAME_ERROR };
 
   const userId = await getCurrentUserId();
   if (!userId) return { success: false, error: 'Nie jesteś zalogowany' };
@@ -547,9 +552,8 @@ export async function updateTemplateItem(
   const updateSet: Record<string, unknown> = {};
 
   if (data.productName !== undefined) {
-    const trimmed = data.productName.trim();
-    if (!trimmed)
-      return { success: false, error: 'Nazwa produktu nie może być pusta' };
+    const trimmed = parseName(data.productName);
+    if (!trimmed) return { success: false, error: NAME_ERROR };
     updateSet.productName = trimmed;
 
     // Auto-resolve category if not explicitly provided
@@ -572,12 +576,13 @@ export async function updateTemplateItem(
   }
 
   if (data.quantity !== undefined) {
-    if (data.quantity <= 0)
-      return { success: false, error: 'Ilość musi być większa od 0' };
+    if (!isValidQuantity(data.quantity))
+      return { success: false, error: QUANTITY_ERROR };
     updateSet.quantity = data.quantity.toString();
   }
 
   if (data.unit !== undefined) {
+    if (!isValidUnit(data.unit)) return { success: false, error: UNIT_ERROR };
     updateSet.unit = data.unit;
   }
 
@@ -752,12 +757,19 @@ export type ImportTemplatePayload = {
   items: ImportTemplateItem[];
 };
 
+const MAX_IMPORT_ITEMS = 500;
+
+/** Files are often written by hand: accept "2" as 2, and no amount as 1. */
+function parseImportQuantity(value: unknown): unknown {
+  if (value == null || value === '') return 1;
+  return typeof value === 'string' ? Number(value) : value;
+}
+
 export async function importTemplate(
   payload: ImportTemplatePayload,
 ): Promise<{ success: boolean; error?: string; template?: TemplateData }> {
-  const name = payload.name?.trim();
-  if (!name)
-    return { success: false, error: 'Nazwa szablonu nie może być pusta' };
+  const name = parseName(payload.name);
+  if (!name) return { success: false, error: NAME_ERROR };
 
   if (!Array.isArray(payload.items) || payload.items.length === 0)
     return {
@@ -765,7 +777,23 @@ export async function importTemplate(
       error: 'Szablon musi zawierać przynajmniej jeden produkt',
     };
 
-  const validUnits = new Set(['szt', 'g', 'kg', 'ml', 'l']);
+  if (payload.items.length > MAX_IMPORT_ITEMS)
+    return {
+      success: false,
+      error: `Szablon może mieć najwyżej ${MAX_IMPORT_ITEMS} produktów`,
+    };
+
+  // Checked before anything is written, so a bad file leaves nothing behind.
+  const badIndex = payload.items.findIndex(
+    (item) =>
+      !parseName(item?.product_name) ||
+      !isValidQuantity(parseImportQuantity(item.quantity)),
+  );
+  if (badIndex !== -1)
+    return {
+      success: false,
+      error: `Pozycja ${badIndex + 1}: nieprawidłowa nazwa lub ilość`,
+    };
 
   const userId = await getCurrentUserId();
   if (!userId) return { success: false, error: 'Nie jesteś zalogowany' };
@@ -816,42 +844,31 @@ export async function importTemplate(
     .returning({ id: templates.id, createdAt: templates.createdAt });
 
   // Insert items
-  const itemsToInsert = payload.items
-    .map((item, index) => {
-      const productName = item.product_name?.trim();
-      if (!productName) return null;
+  const itemsToInsert = payload.items.map((item, index) => {
+    const productName = item.product_name.trim();
 
-      // Try exact match first, then diacritic-stripped match
-      const matchedCategory = item.category
+    // Try exact match first, then diacritic-stripped match
+    const matchedCategory =
+      typeof item.category === 'string'
         ? (categoryByName[item.category.toLowerCase()] ??
           categoryByName[removeDiacritics(item.category).toLowerCase()] ??
           null)
         : null;
 
-      const unit = item.unit && validUnits.has(item.unit) ? item.unit : 'szt';
-      const quantity = item.quantity && item.quantity > 0 ? item.quantity : 1;
+    const unit = isValidUnit(item.unit) ? item.unit : 'szt';
+    const quantity = parseImportQuantity(item.quantity);
 
-      return {
-        templateId: template.id,
-        productName,
-        categoryId: matchedCategory?.id ?? null,
-        quantity: quantity.toString(),
-        unit,
-        sortOrder: index,
-      };
-    })
-    .filter(Boolean) as {
-    templateId: string;
-    productName: string;
-    categoryId: string | null;
-    quantity: string;
-    unit: string;
-    sortOrder: number;
-  }[];
+    return {
+      templateId: template.id,
+      productName,
+      categoryId: matchedCategory?.id ?? null,
+      quantity: String(quantity),
+      unit,
+      sortOrder: index,
+    };
+  });
 
-  if (itemsToInsert.length > 0) {
-    await db.insert(templateItems).values(itemsToInsert);
-  }
+  await db.insert(templateItems).values(itemsToInsert);
 
   // Fetch inserted items for response
   const newItems = await db
@@ -961,9 +978,13 @@ export async function applyTemplate(templateId: string): Promise<{
     activeItems.map((i) => i.productName.toLowerCase()),
   );
 
-  const toInsert = items.filter(
-    (item) => !activeNames.has(item.productName.toLowerCase()),
-  );
+  // Skips what is on the list as well as repeats within the template.
+  const toInsert = items.filter((item) => {
+    const key = item.productName.toLowerCase();
+    if (activeNames.has(key)) return false;
+    activeNames.add(key);
+    return true;
+  });
 
   if (toInsert.length === 0) {
     return {
@@ -974,16 +995,20 @@ export async function applyTemplate(templateId: string): Promise<{
 
   // Persist quantity and unit to their own columns — never fold them into the
   // product name (that breaks dedup, category-by-name updates, and the UI).
-  await db.insert(shoppingItems).values(
-    toInsert.map((item) => ({
-      familyId: profile.familyId!,
-      productName: item.productName,
-      categoryId: item.categoryId,
-      quantity: item.quantity,
-      unit: item.unit,
-      addedBy: userId,
-    })),
-  );
+  const added = await db
+    .insert(shoppingItems)
+    .values(
+      toInsert.map((item) => ({
+        familyId: profile.familyId!,
+        productName: item.productName,
+        categoryId: item.categoryId,
+        quantity: item.quantity,
+        unit: item.unit,
+        addedBy: userId,
+      })),
+    )
+    .onConflictDoNothing()
+    .returning({ id: shoppingItems.id });
 
   revalidatePath('/');
   revalidatePath('/templates');
@@ -991,7 +1016,7 @@ export async function applyTemplate(templateId: string): Promise<{
 
   return {
     success: true,
-    added: toInsert.length,
-    skipped: items.length - toInsert.length,
+    added: added.length,
+    skipped: items.length - added.length,
   };
 }

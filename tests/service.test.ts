@@ -13,6 +13,7 @@ import {
   deleteShoppingItem,
   getShoppingList,
   updateShoppingItem,
+  type UpdateItemPatch,
 } from '@/lib/shopping/service';
 import { flushAfter } from './helpers/after';
 import {
@@ -24,6 +25,7 @@ import {
   createUser,
   db,
   listItems,
+  pg,
 } from './helpers/db';
 
 let familyId: string;
@@ -174,14 +176,16 @@ describe('changing items', () => {
         actorProfileId: profileId,
       });
     expect(await change(true)).toMatchObject({
-      isChecked: true,
-      checkedBy: profileId,
-      checkedAt: expect.any(Date),
+      ok: true,
+      item: {
+        isChecked: true,
+        checkedBy: profileId,
+        checkedAt: expect.any(Date),
+      },
     });
     expect(await change(false)).toMatchObject({
-      isChecked: false,
-      checkedBy: null,
-      checkedAt: null,
+      ok: true,
+      item: { isChecked: false, checkedBy: null, checkedAt: null },
     });
   });
 
@@ -194,11 +198,120 @@ describe('changing items', () => {
         patch: { quantity: 5 },
         actorProfileId: profileId,
       }),
-    ).toBeNull();
+    ).toEqual({ ok: false, error: 'not_found' });
     expect(
       await deleteShoppingItem({ familyId: otherFamilyId, itemId: id }),
     ).toBe(false);
     expect(await listItems(familyId)).toMatchObject([{ quantity: '1.00' }]);
+  });
+});
+
+describe('one active item per product (#77)', () => {
+  const update = (itemId: string, patch: UpdateItemPatch) =>
+    updateShoppingItem({ familyId, itemId, patch, actorProfileId: profileId });
+
+  const checkedThenAddedAgain = async () => {
+    const old = await add('Mleko');
+    await update(old.id, { isChecked: true });
+    const again = await addShoppingItem({
+      familyId,
+      profileId,
+      productName: 'mleko',
+      quantity: 2,
+    });
+    if (!again.ok) throw new Error(again.error);
+    return { old, current: again.item };
+  };
+
+  it('unchecking merges into the newer item, keeping its quantity', async () => {
+    const { old, current } = await checkedThenAddedAgain();
+    expect(await update(old.id, { isChecked: false })).toMatchObject({
+      ok: true,
+      item: { id: current.id, quantity: '2.00' },
+    });
+    expect(await listItems(familyId)).toMatchObject([
+      { id: current.id, isChecked: false, quantity: '2.00' },
+    ]);
+  });
+
+  it('applies other values sent along with the uncheck', async () => {
+    const { old, current } = await checkedThenAddedAgain();
+    await update(old.id, { isChecked: false, quantity: 7 });
+    expect(await listItems(familyId)).toMatchObject([
+      { id: current.id, quantity: '7.00' },
+    ]);
+  });
+
+  it('never deletes an item that became active during the merge', async () => {
+    const { old, current } = await checkedThenAddedAgain();
+    // Right after the merge touches the newer item, someone else checks that
+    // one and unchecks the old one.
+    vi.mocked(notifyListUpdate).mockImplementationOnce(() => {
+      const queue = (sqlText: string) => void pg.query(sqlText);
+      queue(
+        `UPDATE shopping_items SET is_checked = true WHERE id = '${current.id}'`,
+      );
+      queue(
+        `UPDATE shopping_items SET is_checked = false WHERE id = '${old.id}'`,
+      );
+    });
+    expect(await update(old.id, { isChecked: false })).toMatchObject({
+      ok: true,
+      item: { id: old.id },
+    });
+    const active = (await listItems(familyId)).filter((i) => !i.isChecked);
+    expect(active).toMatchObject([{ id: old.id }]);
+  });
+
+  it('checking the same product twice keeps both', async () => {
+    const { current } = await checkedThenAddedAgain();
+    await update(current.id, { isChecked: true });
+    expect(await listItems(familyId)).toHaveLength(2);
+  });
+
+  it('refuses renaming to a product on the list', async () => {
+    const milk = await add('Mleko');
+    const bread = await add('Chleb');
+    expect(await update(bread.id, { productName: 'MLEKO' })).toEqual({
+      ok: false,
+      error: 'duplicate',
+      itemId: milk.id,
+    });
+    expect(await update(milk.id, { productName: 'mleko' })).toMatchObject({
+      ok: true,
+      item: { productName: 'mleko' },
+    });
+  });
+
+  it("is not confused by another family's list", async () => {
+    const { id } = await add('Mleko');
+    await update(id, { isChecked: true });
+    const strangerId = await createUser(otherFamilyId);
+    await addShoppingItem({
+      familyId: otherFamilyId,
+      profileId: strangerId,
+      productName: 'Mleko',
+    });
+    expect(await update(id, { isChecked: false })).toMatchObject({
+      ok: true,
+      item: { id },
+    });
+  });
+
+  it('is enforced by the database', async () => {
+    const results = await Promise.all(
+      ['Ser', 'SER', 'ser'].map((productName) =>
+        addShoppingItem({ familyId, profileId, productName }),
+      ),
+    );
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    await expect(
+      db.insert(shoppingItems).values({
+        familyId,
+        productName: 'Ser',
+        addedBy: profileId,
+      }),
+    ).rejects.toThrow();
   });
 });
 

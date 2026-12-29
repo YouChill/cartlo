@@ -14,6 +14,7 @@ import {
   toggleShoppingItem,
   updateQuantity,
 } from '@/app/(app)/actions';
+import { settle } from '@/lib/settle';
 import { saveListSnapshot } from '@/lib/shopping/list-snapshot';
 import { useRealtimeShoppingList } from '@/hooks/use-realtime-shopping-list';
 
@@ -75,7 +76,19 @@ function applyChange(
         ? [...items, change.item]
         : [...items.slice(0, at), change.item, ...items.slice(at)];
     }
-    case 'toggle':
+    case 'toggle': {
+      const target = items.find((i) => i.id === change.id);
+      const key = target?.product_name.toLowerCase();
+      // Added again in the meantime: the server merges the two (service.ts).
+      const isMerged =
+        !change.isChecked &&
+        items.some(
+          (i) =>
+            i.id !== change.id &&
+            !i.is_checked &&
+            i.product_name.toLowerCase() === key,
+        );
+      if (isMerged) return items.filter((i) => i.id !== change.id);
       return items.map((i) =>
         i.id === change.id
           ? {
@@ -85,17 +98,9 @@ function applyChange(
             }
           : i,
       );
+    }
     case 'clear-checked':
       return items.filter((i) => !i.is_checked);
-  }
-}
-
-/** A server action that never rejects: network errors become a result. */
-async function settle(action: Promise<ActionResult>): Promise<ActionResult> {
-  try {
-    return await action;
-  } catch {
-    return { success: false, error: 'Brak połączenia. Spróbuj ponownie.' };
   }
 }
 
