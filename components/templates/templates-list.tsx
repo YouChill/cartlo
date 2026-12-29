@@ -66,6 +66,7 @@ import {
 import { useProductSuggestions } from '@/hooks/use-product-suggestions';
 import { CategoryIcon } from '@/components/category-icon';
 import { getCategoryIcon } from '@/lib/category-icons';
+import { settle } from '@/lib/settle';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -108,8 +109,8 @@ export function TemplatesList({
       return;
     }
     startTransition(async () => {
-      const result = await createTemplate(trimmed);
-      if (result.success && result.id) {
+      const result = await settle(createTemplate(trimmed));
+      if ('id' in result && result.id) {
         setTemplatesList((prev) => [
           ...prev,
           {
@@ -153,8 +154,8 @@ export function TemplatesList({
     }
 
     startTransition(async () => {
-      const result = await importTemplate(parsed);
-      if (result.success && result.template) {
+      const result = await settle(importTemplate(parsed));
+      if ('template' in result && result.template) {
         setTemplatesList((prev) => [...prev, result.template!]);
         setImportJson('');
         setImportDialogOpen(false);
@@ -180,12 +181,8 @@ export function TemplatesList({
     reader.readAsText(file);
   };
 
-  const handleDeleteTemplate = (templateId: string) => {
-    startTransition(async () => {
-      await deleteTemplate(templateId);
-      setTemplatesList((prev) => prev.filter((t) => t.id !== templateId));
-    });
-  };
+  const handleDeleteTemplate = (templateId: string) =>
+    setTemplatesList((prev) => prev.filter((t) => t.id !== templateId));
 
   const handleRenameTemplate = (templateId: string, newName: string) => {
     setTemplatesList((prev) =>
@@ -234,7 +231,10 @@ export function TemplatesList({
     setTemplatesList((prev) => [...prev, newTemplate]);
   };
 
-  const handleReorderItems = (templateId: string, items: TemplateItemData[]) => {
+  const handleReorderItems = (
+    templateId: string,
+    items: TemplateItemData[],
+  ) => {
     setTemplatesList((prev) =>
       prev.map((t) => (t.id === templateId ? { ...t, items } : t)),
     );
@@ -346,9 +346,7 @@ export function TemplatesList({
               handleEditItem(template.id, itemId, updatedItem)
             }
             onDuplicate={handleDuplicateTemplate}
-            onReorderItems={(items) =>
-              handleReorderItems(template.id, items)
-            }
+            onReorderItems={(items) => handleReorderItems(template.id, items)}
           />
         ))}
       </div>
@@ -549,6 +547,7 @@ function TemplateCard({
 }) {
   const [isExpanded, setIsExpanded] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [useResult, setUseResult] = useState<string | null>(null);
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(template.name);
@@ -564,19 +563,29 @@ function TemplateCard({
     }),
   );
 
+  const showFailure = (result: { success: boolean; error?: string }) =>
+    setError(result.success ? null : (result.error ?? 'Wystąpił błąd'));
+
+  const handleDelete = () => {
+    startTransition(async () => {
+      const result = await settle(deleteTemplate(template.id));
+      if (result.success) onDelete();
+      else showFailure(result);
+    });
+  };
+
   const handleUseTemplate = () => {
+    setError(null);
     setUseResult(null);
     startTransition(async () => {
-      const result = await applyTemplate(template.id);
-      if (result.success) {
+      const result = await settle(applyTemplate(template.id));
+      showFailure(result);
+      if (result.success && 'added' in result) {
         const skippedMsg =
           result.skipped && result.skipped > 0
             ? ` (${result.skipped} już było na liście)`
             : '';
         setUseResult(`Dodano ${result.added} produktów${skippedMsg}`);
-        setTimeout(() => setUseResult(null), 3000);
-      } else {
-        setUseResult(result.error ?? 'Wystąpił błąd');
         setTimeout(() => setUseResult(null), 3000);
       }
     });
@@ -590,18 +599,20 @@ function TemplateCard({
       return;
     }
     startTransition(async () => {
-      const result = await renameTemplate(template.id, trimmed);
+      const result = await settle(renameTemplate(template.id, trimmed));
       if (result.success) {
         onRename(trimmed);
       }
+      showFailure(result);
       setIsRenaming(false);
     });
   };
 
   const handleDuplicate = () => {
     startTransition(async () => {
-      const result = await duplicateTemplate(template.id);
-      if (result.success && result.template) {
+      const result = await settle(duplicateTemplate(template.id));
+      showFailure(result);
+      if ('template' in result && result.template) {
         onDuplicate(result.template);
       }
     });
@@ -609,8 +620,9 @@ function TemplateCard({
 
   const handleSortByCategory = () => {
     startTransition(async () => {
-      const result = await sortTemplateItemsByCategory(template.id);
-      if (result.success && result.sortedIds) {
+      const result = await settle(sortTemplateItemsByCategory(template.id));
+      showFailure(result);
+      if ('sortedIds' in result && result.sortedIds) {
         // Reorder items locally based on returned sorted IDs
         const itemMap = new Map(template.items.map((i) => [i.id, i]));
         const sorted = result.sortedIds
@@ -635,10 +647,14 @@ function TemplateCard({
 
     // Persist to server
     startTransition(async () => {
-      await reorderTemplateItems(
-        template.id,
-        reordered.map((i) => i.id),
+      const result = await settle(
+        reorderTemplateItems(
+          template.id,
+          reordered.map((i) => i.id),
+        ),
       );
+      if (!result.success) onReorderItems(template.items);
+      showFailure(result);
     });
   };
 
@@ -757,7 +773,7 @@ function TemplateCard({
                 variant="destructive"
                 onClick={() => {
                   setDeleteDialogOpen(false);
-                  onDelete();
+                  handleDelete();
                 }}
               >
                 Usuń
@@ -766,6 +782,12 @@ function TemplateCard({
           </DialogContent>
         </Dialog>
       </div>
+
+      {error && (
+        <p role="alert" className="px-4 pb-2 text-xs text-error-text">
+          {error}
+        </p>
+      )}
 
       {/* Use template button + feedback */}
       <div className="border-t border-border-light px-4 py-2.5">
@@ -810,6 +832,7 @@ function TemplateCard({
                         key={item.id}
                         item={item}
                         onRemove={() => onRemoveItem(item.id)}
+                        onResult={showFailure}
                         onEdit={(updatedItem) =>
                           onEditItem(item.id, updatedItem)
                         }
@@ -824,6 +847,7 @@ function TemplateCard({
             <AddTemplateItemInput
               templateId={template.id}
               onAdded={onAddItem}
+              onResult={showFailure}
             />
           </div>
         </div>
@@ -840,9 +864,11 @@ function SortableTemplateItemRow({
   item,
   onRemove,
   onEdit,
+  onResult,
 }: {
   item: TemplateItemData;
   onRemove: () => void;
+  onResult: (result: { success: boolean; error?: string }) => void;
   onEdit: (updatedItem: Partial<TemplateItemData>) => void;
 }) {
   const {
@@ -867,6 +893,7 @@ function SortableTemplateItemRow({
         item={item}
         onRemove={onRemove}
         onEdit={onEdit}
+        onResult={onResult}
         dragAttributes={attributes}
         dragListeners={listeners}
         isDragging={isDragging}
@@ -883,12 +910,14 @@ function TemplateItemRow({
   item,
   onRemove,
   onEdit,
+  onResult,
   dragAttributes,
   dragListeners,
   isDragging,
 }: {
   item: TemplateItemData;
   onRemove: () => void;
+  onResult: (result: { success: boolean; error?: string }) => void;
   onEdit: (updatedItem: Partial<TemplateItemData>) => void;
   dragAttributes?: DraggableAttributes;
   dragListeners?: SyntheticListenerMap;
@@ -900,8 +929,9 @@ function TemplateItemRow({
 
   const handleRemove = () => {
     startTransition(async () => {
-      await removeTemplateItem(item.id);
-      onRemove();
+      const result = await settle(removeTemplateItem(item.id));
+      onResult(result);
+      if (result.success) onRemove();
     });
   };
 
@@ -913,34 +943,41 @@ function TemplateItemRow({
       return;
     }
     startTransition(async () => {
-      const result = await updateTemplateItem(item.id, {
-        productName: trimmed,
-      });
+      const result = await settle(
+        updateTemplateItem(item.id, { productName: trimmed }),
+      );
+      onResult(result);
       if (result.success) {
         onEdit({ product_name: trimmed });
+      } else {
+        setEditValue(item.product_name);
       }
       setIsEditing(false);
     });
   };
 
   const handleQuantityChange = (delta: number) => {
-    const newQty = Math.max(0.5, item.quantity + delta);
     // Determine step based on unit
     const step = item.unit === 'g' || item.unit === 'ml' ? 50 : 1;
-    const adjusted = item.unit === 'g' || item.unit === 'ml'
-      ? Math.max(step, item.quantity + delta * step)
-      : Math.max(0.5, item.quantity + delta);
+    const adjusted =
+      item.unit === 'g' || item.unit === 'ml'
+        ? Math.max(step, item.quantity + delta * step)
+        : Math.max(0.5, item.quantity + delta);
 
-    onEdit({ quantity: adjusted });
-    startTransition(async () => {
-      await updateTemplateItem(item.id, { quantity: adjusted });
-    });
+    saveChange({ quantity: adjusted });
   };
 
-  const handleUnitChange = (newUnit: string) => {
-    onEdit({ unit: newUnit });
+  const handleUnitChange = (newUnit: string) => saveChange({ unit: newUnit });
+
+  /** Show the change right away and take it back if it can't be saved. */
+  const saveChange = (change: { quantity?: number; unit?: string }) => {
+    onEdit(change);
     startTransition(async () => {
-      await updateTemplateItem(item.id, { unit: newUnit });
+      const result = await settle(updateTemplateItem(item.id, change));
+      onResult(result);
+      if (!result.success) {
+        onEdit({ quantity: item.quantity, unit: item.unit });
+      }
     });
   };
 
@@ -1095,9 +1132,11 @@ function TemplateItemRow({
 function AddTemplateItemInput({
   templateId,
   onAdded,
+  onResult,
 }: {
   templateId: string;
   onAdded: (item: TemplateItemData) => void;
+  onResult: (result: { success: boolean; error?: string }) => void;
 }) {
   const [value, setValue] = useState('');
   const [isPending, startTransition] = useTransition();
@@ -1135,8 +1174,11 @@ function AddTemplateItemInput({
     setShowDropdown(false);
     reset();
     startTransition(async () => {
-      const result = await addTemplateItem(templateId, trimmed, categoryId);
-      if (result.success && result.id) {
+      const result = await settle(
+        addTemplateItem(templateId, trimmed, categoryId),
+      );
+      onResult(result);
+      if ('id' in result && result.id) {
         onAdded({
           id: result.id,
           product_name: trimmed,

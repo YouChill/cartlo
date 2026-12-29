@@ -2,14 +2,16 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { asc, isNotNull } from 'drizzle-orm';
-import { products } from '@/lib/db/schema';
+import { products, shoppingItems } from '@/lib/db/schema';
 import {
   clearData,
   createCategory,
   createFamily,
   createProduct,
   createSchema,
+  createUser,
   db,
+  listItems,
   pg,
 } from './helpers/db';
 
@@ -78,6 +80,38 @@ describe('migration_products_family_name_uq.sql', () => {
       { name: 'ser', familyId: otherId, usageCount: 1 },
       { name: 'hummus', categoryId: a, usageCount: 6 },
       { name: 'SER', categoryId: b, usageCount: 10 },
+    ]);
+  });
+});
+
+describe('migration_shopping_items_active_uq.sql', () => {
+  it('merges active duplicates into the newest, sparing checked', async () => {
+    const familyId = await createFamily();
+    const addedBy = await createUser(familyId);
+    await pg.exec('DROP INDEX shopping_items_active_name_uq');
+    const item = (productName: string, day: number, isChecked = false) => ({
+      familyId,
+      addedBy,
+      productName,
+      isChecked,
+      createdAt: new Date(Date.UTC(2026, 0, day)),
+    });
+    await db
+      .insert(shoppingItems)
+      .values([
+        item('Mleko', 1),
+        item('MLEKO', 3),
+        item('mleko', 2),
+        item('Mleko', 4, true),
+        item('Mleko', 5, true),
+      ]);
+
+    await run('migration_shopping_items_active_uq.sql');
+
+    const left = await listItems(familyId);
+    expect(left.filter((i) => i.isChecked)).toHaveLength(2);
+    expect(left.filter((i) => !i.isChecked)).toMatchObject([
+      { productName: 'MLEKO' },
     ]);
   });
 });

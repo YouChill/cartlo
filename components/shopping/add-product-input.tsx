@@ -7,6 +7,7 @@ import {
   type ProductSuggestion,
 } from '@/hooks/use-product-suggestions';
 import { getCategoryIcon } from '@/lib/category-icons';
+import { MAX_NAME_LENGTH } from '@/lib/shopping/validation';
 
 const AVAILABLE_UNITS = ['szt', 'g', 'kg', 'ml', 'l'] as const;
 type Unit = (typeof AVAILABLE_UNITS)[number];
@@ -107,7 +108,12 @@ export function AddProductInput({
     // Reset quantity to sensible default when switching unit type
     if ((newUnit === 'g' || newUnit === 'ml') && quantity < 50) {
       setQuantity(50);
-    } else if (newUnit !== 'g' && newUnit !== 'ml' && quantity >= 50 && (unit === 'g' || unit === 'ml')) {
+    } else if (
+      newUnit !== 'g' &&
+      newUnit !== 'ml' &&
+      quantity >= 50 &&
+      (unit === 'g' || unit === 'ml')
+    ) {
       setQuantity(1);
     }
   };
@@ -171,6 +177,7 @@ export function AddProductInput({
             ref={inputRef}
             type="text"
             value={value}
+            maxLength={MAX_NAME_LENGTH}
             onChange={handleChange}
             onKeyDown={handleKeyDown}
             onFocus={() => {
@@ -231,7 +238,7 @@ export function AddProductInput({
                 onClick={() => {
                   if (u !== unit) handleUnitChange(u);
                 }}
-                  className={`rounded-lg px-2 py-0.5 text-xs font-medium transition-colors ${
+                className={`rounded-lg px-2 py-0.5 text-xs font-medium transition-colors ${
                   u === unit
                     ? 'bg-mint-500 text-white'
                     : 'text-text-tertiary hover:bg-mint-50 hover:text-mint-600'
@@ -244,9 +251,7 @@ export function AddProductInput({
         </div>
       </div>
 
-      {error && (
-        <p className="mt-1.5 px-1 text-xs text-error-text">{error}</p>
-      )}
+      {error && <p className="mt-1.5 px-1 text-xs text-error-text">{error}</p>}
 
       {/* Autocomplete dropdown */}
       {showDropdown && totalItems > 0 && (

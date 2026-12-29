@@ -1,5 +1,5 @@
 import { after } from 'next/server';
-import { eq, and, or, isNull, asc, sql, inArray } from 'drizzle-orm';
+import { eq, and, or, isNull, asc, desc, ne, sql, inArray } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { shoppingItems, categories, products, profiles } from '@/lib/db/schema';
 import { notifyListUpdate, sendListUpdate } from '@/lib/pusher/server';
@@ -9,6 +9,7 @@ import {
   saveLearnedProduct,
 } from '@/lib/shopping/family-products';
 import { rateLimit } from '@/lib/rate-limit';
+import { isValidUnit } from '@/lib/shopping/validation';
 import { removeDiacritics } from '@/lib/utils';
 import {
   generateEmbedding,
@@ -20,10 +21,6 @@ import {
 // ---------------------------------------------------------------------------
 // Shared constants & types
 // ---------------------------------------------------------------------------
-
-export const VALID_UNITS = ['szt', 'g', 'kg', 'ml', 'l'] as const;
-// quantity is NUMERIC(10,2) — cap at what the column can hold sensibly
-export const MAX_QUANTITY = 9999.99;
 
 export type ShoppingItemRow = typeof shoppingItems.$inferSelect;
 
@@ -133,6 +130,34 @@ export async function getShoppingList(familyId: string): Promise<{
 // Mutations
 // ---------------------------------------------------------------------------
 
+/** The unchecked item with this name, whatever its letter case. */
+async function findActiveItem(
+  familyId: string,
+  name: string,
+  exceptId?: string,
+): Promise<{ id: string } | undefined> {
+  const [item] = await db
+    .select({ id: shoppingItems.id })
+    .from(shoppingItems)
+    .where(
+      and(
+        eq(shoppingItems.familyId, familyId),
+        eq(shoppingItems.isChecked, false),
+        sql`lower(${shoppingItems.productName}) = lower(${name})`,
+        exceptId ? ne(shoppingItems.id, exceptId) : undefined,
+      ),
+    )
+    .orderBy(desc(shoppingItems.createdAt))
+    .limit(1);
+  return item;
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: string; cause?: unknown };
+  return e.code === '23505' || isUniqueViolation(e.cause);
+}
+
 export type AddItemResult =
   | { ok: true; item: ShoppingItemRow }
   | { ok: false; error: 'duplicate'; itemId: string };
@@ -204,24 +229,11 @@ export async function addShoppingItem(params: {
   const autoDetect = params.categoryId === undefined;
 
   const [existing, knownProduct] = await Promise.all([
-    // Duplicates on the active list
-    db
-      .select({ id: shoppingItems.id })
-      .from(shoppingItems)
-      .where(
-        and(
-          eq(shoppingItems.familyId, familyId),
-          eq(shoppingItems.isChecked, false),
-          sql`lower(${shoppingItems.productName}) = lower(${trimmed})`,
-        ),
-      )
-      .limit(1),
+    findActiveItem(familyId, trimmed),
     autoDetect ? findKnownProduct(familyId, trimmed) : null,
   ]);
 
-  if (existing.length > 0) {
-    return { ok: false, error: 'duplicate', itemId: existing[0].id };
-  }
+  if (existing) return { ok: false, error: 'duplicate', itemId: existing.id };
 
   const isUnknown = autoDetect && !knownProduct;
 
@@ -242,6 +254,7 @@ export async function addShoppingItem(params: {
         unit: params.unit ?? 'szt',
         addedBy: profileId,
       })
+      .onConflictDoNothing()
       .returning(),
     // Atomic increment — avoids the lost-update race of read-then-write.
     knownProduct
@@ -251,6 +264,13 @@ export async function addShoppingItem(params: {
           .where(eq(products.id, knownProduct.id))
       : null,
   ]);
+
+  if (!item) {
+    // Someone added the same product since the check above.
+    const winner = await findActiveItem(familyId, trimmed);
+    if (!winner) throw new Error('Item was neither added nor found');
+    return { ok: false, error: 'duplicate', itemId: winner.id };
+  }
 
   notifyListUpdate(familyId);
 
@@ -275,18 +295,80 @@ export async function addShoppingItem(params: {
   return { ok: true, item };
 }
 
-/**
- * Update an item, always scoped to the family (id alone is never trusted).
- * Returns the updated row, or null when the item doesn't belong to the family.
- */
-export async function updateShoppingItem(params: {
+export type UpdateItemResult =
+  | { ok: true; item: ShoppingItemRow }
+  | { ok: false; error: 'not_found' }
+  | { ok: false; error: 'duplicate'; itemId: string };
+
+type UpdateItemParams = {
   familyId: string;
   itemId: string;
   patch: UpdateItemPatch;
   /** Profile credited as checkedBy when the patch checks the item. */
   actorProfileId: string;
-}): Promise<ShoppingItemRow | null> {
+};
+
+/**
+ * Update an item, always scoped to the family (id alone is never trusted).
+ *
+ * A product is on the active list only once. Unchecking an item whose product
+ * was added again in the meantime therefore merges the two: the old item goes
+ * away and the active one, with its own quantity, is returned. Renaming an
+ * active item to a name already on the list is refused.
+ */
+export async function updateShoppingItem(
+  params: UpdateItemParams,
+): Promise<UpdateItemResult> {
+  try {
+    return await tryUpdateItem(params);
+  } catch (err) {
+    // The same product appeared between the check and the write; look again.
+    if (isUniqueViolation(err)) return tryUpdateItem(params);
+    throw err;
+  }
+}
+
+async function tryUpdateItem(
+  params: UpdateItemParams,
+): Promise<UpdateItemResult> {
   const { familyId, itemId, patch, actorProfileId } = params;
+  const own = and(
+    eq(shoppingItems.id, itemId),
+    eq(shoppingItems.familyId, familyId),
+  );
+
+  if (patch.isChecked === false || patch.productName !== undefined) {
+    const [current] = await db.select().from(shoppingItems).where(own).limit(1);
+    if (!current) return { ok: false, error: 'not_found' };
+
+    const name = patch.productName?.trim() ?? current.productName;
+    const unchecks = current.isChecked && patch.isChecked === false;
+    const renamesActive =
+      !(patch.isChecked ?? current.isChecked) && name !== current.productName;
+    const active =
+      unchecks || renamesActive
+        ? await findActiveItem(familyId, name, itemId)
+        : undefined;
+
+    if (active && !unchecks) {
+      return { ok: false, error: 'duplicate', itemId: active.id };
+    }
+    if (active) {
+      // Values sent along with the uncheck still apply, now to the active item.
+      const { quantity, unit, categoryId } = patch;
+      const merged = await tryUpdateItem({
+        ...params,
+        itemId: active.id,
+        patch: { quantity, unit, categoryId, isChecked: false },
+      });
+      // Gone in the meantime, so there is nothing to merge with any more.
+      if (!merged.ok) return tryUpdateItem(params);
+
+      await db.delete(shoppingItems).where(own);
+      notifyListUpdate(familyId);
+      return merged;
+    }
+  }
 
   const updateSet: Partial<typeof shoppingItems.$inferInsert> = {};
 
@@ -308,20 +390,19 @@ export async function updateShoppingItem(params: {
     updateSet.checkedAt = patch.isChecked ? new Date() : null;
   }
 
-  if (Object.keys(updateSet).length === 0) return null;
+  if (Object.keys(updateSet).length === 0) {
+    return { ok: false, error: 'not_found' };
+  }
 
   const [item] = await db
     .update(shoppingItems)
     .set(updateSet)
-    .where(
-      and(eq(shoppingItems.id, itemId), eq(shoppingItems.familyId, familyId)),
-    )
+    .where(own)
     .returning();
-
-  if (!item) return null;
+  if (!item) return { ok: false, error: 'not_found' };
 
   notifyListUpdate(familyId);
-  return item;
+  return { ok: true, item };
 }
 
 /** Delete an item scoped to the family. Returns false when not found. */
@@ -421,10 +502,7 @@ export async function bulkAddShoppingItems(params: {
       matchedCategory?.id ?? productCategoryByName[name.toLowerCase()] ?? null;
 
     const quantity = input.quantity && input.quantity > 0 ? input.quantity : 1;
-    const unit =
-      input.unit && (VALID_UNITS as readonly string[]).includes(input.unit)
-        ? input.unit
-        : 'szt';
+    const unit = isValidUnit(input.unit) ? input.unit : 'szt';
 
     toInsert.push({
       familyId,
@@ -438,7 +516,18 @@ export async function bulkAddShoppingItems(params: {
 
   if (toInsert.length === 0) return { added: [], skipped };
 
-  const added = await db.insert(shoppingItems).values(toInsert).returning();
+  const added = await db
+    .insert(shoppingItems)
+    .values(toInsert)
+    .onConflictDoNothing()
+    .returning();
+  // Added by someone else since the check above.
+  if (added.length < toInsert.length) {
+    const addedNames = new Set(added.map((i) => i.productName));
+    toInsert.forEach((i) => {
+      if (!addedNames.has(i.productName)) skipped.push(i.productName);
+    });
+  }
 
   notifyListUpdate(familyId);
   return { added, skipped };

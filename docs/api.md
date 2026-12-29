@@ -33,23 +33,23 @@ pozycji, `409` duplikat, `429` za dużo żądań).
 Limit: 120 żądań na minutę na klucz. Po przekroczeniu nagłówek `Retry-After`
 podaje, ile sekund odczekać.
 
-| Metoda | Ścieżka | Opis |
-|---|---|---|
-| `GET` | `/api/v1/list` | Aktualna lista zakupów + dostępne kategorie |
-| `POST` | `/api/v1/items` | Dodanie pojedynczej pozycji |
-| `PATCH` | `/api/v1/items/{id}` | Edycja pozycji (nazwa, ilość, jednostka, kategoria, odhaczenie) |
-| `DELETE` | `/api/v1/items/{id}` | Usunięcie pozycji |
-| `POST` | `/api/v1/items/bulk` | Dodanie całej listy naraz (max 100 pozycji) |
+| Metoda   | Ścieżka              | Opis                                                            |
+| -------- | -------------------- | --------------------------------------------------------------- |
+| `GET`    | `/api/v1/list`       | Aktualna lista zakupów + dostępne kategorie                     |
+| `POST`   | `/api/v1/items`      | Dodanie pojedynczej pozycji                                     |
+| `PATCH`  | `/api/v1/items/{id}` | Edycja pozycji (nazwa, ilość, jednostka, kategoria, odhaczenie) |
+| `DELETE` | `/api/v1/items/{id}` | Usunięcie pozycji                                               |
+| `POST`   | `/api/v1/items/bulk` | Dodanie całej listy naraz (max 100 pozycji)                     |
 
 ### Pola pozycji (żądania)
 
-| Pole | Typ | Opis |
-|---|---|---|
-| `product_name` | string | Wymagane przy dodawaniu, 1–100 znaków |
-| `quantity` | number | Opcjonalne, > 0 i ≤ 9999.99 (domyślnie 1) |
-| `unit` | string | Opcjonalne, jedno z: `szt`, `g`, `kg`, `ml`, `l` (domyślnie `szt`) |
-| `category` | string | Opcjonalne, nazwa kategorii (wielkość liter i polskie znaki bez znaczenia, np. `nabial` = `Nabiał`). Nieznana nazwa → pozycja bez kategorii. Brak pola przy `POST /items` → automatyczna kategoryzacja |
-| `is_checked` | boolean | Tylko `PATCH` — odhacza/przywraca pozycję |
+| Pole           | Typ     | Opis                                                                                                                                                                                                   |
+| -------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `product_name` | string  | Wymagane przy dodawaniu, 1–100 znaków                                                                                                                                                                  |
+| `quantity`     | number  | Opcjonalne, od 0.01 do 9999.99 (domyślnie 1)                                                                                                                                                           |
+| `unit`         | string  | Opcjonalne, jedno z: `szt`, `g`, `kg`, `ml`, `l` (domyślnie `szt`)                                                                                                                                     |
+| `category`     | string  | Opcjonalne, nazwa kategorii (wielkość liter i polskie znaki bez znaczenia, np. `nabial` = `Nabiał`). Nieznana nazwa → pozycja bez kategorii. Brak pola przy `POST /items` → automatyczna kategoryzacja |
+| `is_checked`   | boolean | Tylko `PATCH` — odhacza/przywraca pozycję                                                                                                                                                              |
 
 ### Przykłady (curl)
 
@@ -119,6 +119,12 @@ curl -s -X POST "$BASE/api/v1/items/bulk" \
 `POST /items` i `PATCH /items/{id}` zwracają `{ "item": { … } }` (ten sam
 kształt co wyżej). `POST /items` zwraca `409` z `item_id`, gdy nieodhaczona
 pozycja o tej nazwie już istnieje. `DELETE` zwraca `{ "deleted": true }`.
+
+Produkt jest na aktywnej liście tylko raz, dlatego `PATCH`:
+
+- z `is_checked: false`, gdy ten sam produkt dodano już ponownie, usuwa starą
+  pozycję i zwraca tę aktywną (z **innym `id`** i jej ilością),
+- ze zmianą nazwy na taką, która już jest na liście, zwraca `409` z `item_id`.
 
 `POST /items/bulk` pomija duplikaty (względem aktywnej listy i wewnątrz
 żądania) zamiast zgłaszać błąd:

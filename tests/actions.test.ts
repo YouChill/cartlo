@@ -12,6 +12,7 @@ import {
   applyTemplate,
   createTemplate,
   getTemplates,
+  importTemplate,
   updateTemplateItem,
 } from '@/app/(app)/templates/actions';
 import { shoppingItems } from '@/lib/db/schema';
@@ -81,6 +82,31 @@ describe('shopping list actions', () => {
     expect(await listItems(familyId)).toMatchObject([
       { id, quantity: '1.50', unit: 'kg', addedBy: userId },
     ]);
+  });
+
+  it('reject invalid input (#78)', async () => {
+    const long = 'x'.repeat(101);
+    const invalid: [unknown, unknown, unknown][] = [
+      ['', 1, 'szt'],
+      [long, 1, 'szt'],
+      [{}, 1, 'szt'],
+      ['Mleko', -5, 'szt'],
+      ['Mleko', 0.001, 'szt'],
+      ['Mleko', 1e12, 'szt'],
+      ['Mleko', NaN, 'szt'],
+      ['Mleko', '2', 'szt'],
+      ['Mleko', 1, 'worek'],
+    ];
+    for (const args of invalid) {
+      const result = await addProduct(...(args as [string, number, string]));
+      expect(result.success, JSON.stringify(args)).toBe(false);
+    }
+    expect(await listItems(familyId)).toEqual([]);
+
+    const id = await putOnList('Mleko');
+    expect((await updateQuantity(id, 0)).success).toBe(false);
+    expect((await updateQuantity(id, 10_000)).success).toBe(false);
+    expect((await updateQuantity(id, 9999.99)).success).toBe(true);
   });
 
   it('clear only the checked items of the own family', async () => {
@@ -167,6 +193,45 @@ describe('templates', () => {
     await applyTemplate(id!);
     expect(await listItems(familyId)).toMatchObject([
       { productName: 'Mąka', quantity: '2.50', unit: 'kg' },
+    ]);
+  });
+
+  it('add a repeated product only once (#77)', async () => {
+    const { id } = await createTemplate('Tydzień');
+    await addTemplateItem(id!, 'Mleko');
+    await addTemplateItem(id!, 'mleko');
+    expect(await applyTemplate(id!)).toMatchObject({ added: 1, skipped: 1 });
+    expect(await listItems(familyId)).toHaveLength(1);
+  });
+
+  it('reject invalid input (#78)', async () => {
+    expect((await createTemplate('x'.repeat(101))).success).toBe(false);
+    const { id } = await createTemplate('Tydzień');
+    expect((await addTemplateItem(id!, ' ')).success).toBe(false);
+    const item = await addTemplateItem(id!, 'Mleko');
+    for (const change of [
+      { quantity: -1 },
+      { unit: 'worek' },
+      { productName: 'x'.repeat(101) },
+    ]) {
+      const result = await updateTemplateItem(item.id!, change);
+      expect(result.success, JSON.stringify(change)).toBe(false);
+    }
+  });
+
+  it('are imported completely or not at all', async () => {
+    const good = { product_name: 'Mleko', category: 'nabial', unit: 'l' };
+    const bad = { product_name: 'Ser', quantity: -1 };
+    const result = await importTemplate({ name: 'Zły', items: [good, bad] });
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining('Pozycja 2'),
+    });
+    expect(await getTemplates()).toEqual([]);
+
+    await importTemplate({ name: 'Dobry', items: [good] });
+    expect(await getTemplates()).toMatchObject([
+      { items: [{ category_id: dairy, quantity: 1, unit: 'l' }] },
     ]);
   });
 

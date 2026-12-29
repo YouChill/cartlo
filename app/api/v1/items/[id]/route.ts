@@ -113,18 +113,24 @@ export async function PATCH(
     );
   }
 
-  const item = await updateShoppingItem({
+  const result = await updateShoppingItem({
     familyId: ctx.familyId,
     itemId: id,
     patch,
     actorProfileId: ctx.agentProfileId,
   });
 
-  if (!item) return notFound();
+  if (!result.ok && result.error === 'duplicate') {
+    return NextResponse.json(
+      { error: 'Item already on the list', item_id: result.itemId },
+      { status: 409 },
+    );
+  }
+  if (!result.ok) return notFound();
 
   const memberNames = await getMemberNames(ctx.familyId);
   return NextResponse.json({
-    item: toApiItem(item, buildCategoryById(cats), memberNames),
+    item: toApiItem(result.item, buildCategoryById(cats), memberNames),
   });
 }
 

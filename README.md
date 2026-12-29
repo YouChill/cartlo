@@ -114,6 +114,10 @@ curl -X POST https://your-app.vercel.app/api/embeddings/seed \
 | `npm run db:migrate`  | Uruchomienie migracji        |
 | `npm run db:studio`   | Drizzle Studio (GUI do bazy) |
 
+## Dane i duplikaty
+
+Produkt jest na aktywnej liscie rodziny tylko raz, bez wzgledu na wielkosc liter. Gdy cofniesz „kupione”, a ten sam produkt dodano juz ponownie, zostaje nowsza pozycja ze swoja iloscia. Pilnuje tego indeks z `drizzle/migration_shopping_items_active_uq.sql` — wykonaj te migracje po wdrozeniu kodu.
+
 ## Testy i CI
 
 Testy w `tests/` dzialaja bez zadnej konfiguracji: kazdy plik uruchamia wlasnego Postgresa w pamieci (PGlite) ze schematem z `lib/db/schema.ts`. Sesja, Pusher i OpenAI sa podmienione w `tests/setup.ts`. PGlite wykonuje zapytania po kolei, wiec wyscigow miedzy rownoleglymi zapisami te testy nie wykryja. Nie wykryja tez brakujacej migracji: po zmianie w `lib/db/schema.ts` trzeba samemu dodac plik SQL w `drizzle/`.

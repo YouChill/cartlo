@@ -1,4 +1,11 @@
-import { MAX_QUANTITY, VALID_UNITS } from '@/lib/shopping/service';
+import {
+  MAX_NAME_LENGTH,
+  MAX_QUANTITY,
+  MIN_QUANTITY,
+  VALID_UNITS,
+  isValidQuantity,
+  isValidUnit,
+} from '@/lib/shopping/validation';
 
 export const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -26,8 +33,11 @@ export function validateItemInput(
     return { ok: false, error: 'product_name is required' };
   }
   const productName = rawName.trim();
-  if (productName.length > 100) {
-    return { ok: false, error: 'product_name must be at most 100 characters' };
+  if (productName.length > MAX_NAME_LENGTH) {
+    return {
+      ok: false,
+      error: `product_name must be at most ${MAX_NAME_LENGTH} characters`,
+    };
   }
 
   const result: ItemInput = { productName };
@@ -55,23 +65,15 @@ export function validateItemInput(
 }
 
 export function validateQuantity(value: unknown): string | null {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return 'quantity must be a number';
-  }
-  if (value <= 0 || value > MAX_QUANTITY) {
-    return `quantity must be greater than 0 and at most ${MAX_QUANTITY}`;
-  }
-  return null;
+  return isValidQuantity(value)
+    ? null
+    : `quantity must be a number from ${MIN_QUANTITY} to ${MAX_QUANTITY}`;
 }
 
 export function validateUnit(value: unknown): string | null {
-  if (
-    typeof value !== 'string' ||
-    !(VALID_UNITS as readonly string[]).includes(value)
-  ) {
-    return `unit must be one of: ${VALID_UNITS.join(', ')}`;
-  }
-  return null;
+  return isValidUnit(value)
+    ? null
+    : `unit must be one of: ${VALID_UNITS.join(', ')}`;
 }
 
 /** Parse a request body as a JSON object; returns null on invalid JSON. */

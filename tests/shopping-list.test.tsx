@@ -21,7 +21,9 @@ vi.mock('@/app/(app)/actions', () => ({
 
 afterEach(cleanup);
 
-function renderList() {
+type Items = React.ComponentProps<typeof ShoppingList>['items'];
+
+function renderList(extra: Items = []) {
   render(
     <ProductCatalogProvider paused>
       <ShoppingList
@@ -38,6 +40,7 @@ function renderList() {
             checked_at: null,
             created_at: new Date().toISOString(),
           },
+          ...extra,
         ]}
         categories={[{ id: 'c', name: 'Nabiał', icon: 'Milk', sort_order: 1 }]}
         memberNames={{ u: 'Ala' }}
@@ -87,4 +90,25 @@ it('rolls back checking an item without a connection', async () => {
       'false',
     ),
   );
+});
+
+it('merges an unchecked item into the active one right away (#77)', async () => {
+  vi.mocked(toggleShoppingItem).mockReturnValue(new Promise(() => {}));
+  renderList([
+    {
+      id: 'old',
+      product_name: 'mleko',
+      category_id: 'c',
+      quantity: '1.00',
+      unit: 'szt',
+      is_checked: true,
+      added_by: 'u',
+      checked_by: 'u',
+      checked_at: new Date().toISOString(),
+      created_at: new Date().toISOString(),
+    },
+  ]);
+  fireEvent.click(screen.getByText('mleko'));
+  await waitFor(() => expect(screen.queryByText('mleko')).toBeNull());
+  expect(screen.getByText('Mleko')).toBeTruthy();
 });
