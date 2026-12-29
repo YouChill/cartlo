@@ -106,8 +106,16 @@ curl -X POST https://your-app.vercel.app/api/embeddings/seed \
 | `npm run build`       | Build produkcyjny            |
 | `npm run start`       | Serwer produkcyjny           |
 | `npm run lint`        | ESLint                       |
+| `npm run typecheck`   | Sprawdzenie typow            |
+| `npm test`            | Testy (Vitest)               |
 | `npm run format`      | Prettier                     |
 | `npm run db:push`     | Push schematu do bazy        |
 | `npm run db:generate` | Generowanie migracji         |
 | `npm run db:migrate`  | Uruchomienie migracji        |
 | `npm run db:studio`   | Drizzle Studio (GUI do bazy) |
+
+## Testy i CI
+
+Testy w `tests/` dzialaja bez zadnej konfiguracji: kazdy plik uruchamia wlasnego Postgresa w pamieci (PGlite) ze schematem z `lib/db/schema.ts`. Sesja, Pusher i OpenAI sa podmienione w `tests/setup.ts`. PGlite wykonuje zapytania po kolei, wiec wyscigow miedzy rownoleglymi zapisami te testy nie wykryja.
+
+Na kazdym PR i po merge do `main` GitHub Actions (`.github/workflows/ci.yml`) uruchamia lint, sprawdzenie typow, testy i build.

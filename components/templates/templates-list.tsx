@@ -57,13 +57,14 @@ import {
   addTemplateItem,
   removeTemplateItem,
   updateTemplateItem,
-  useTemplate,
+  applyTemplate,
   duplicateTemplate,
   sortTemplateItemsByCategory,
   reorderTemplateItems,
   importTemplate,
 } from '@/app/(app)/templates/actions';
 import { useProductSuggestions } from '@/hooks/use-product-suggestions';
+import { CategoryIcon } from '@/components/category-icon';
 import { getCategoryIcon } from '@/lib/category-icons';
 
 // ---------------------------------------------------------------------------
@@ -566,7 +567,7 @@ function TemplateCard({
   const handleUseTemplate = () => {
     setUseResult(null);
     startTransition(async () => {
-      const result = await useTemplate(template.id);
+      const result = await applyTemplate(template.id);
       if (result.success) {
         const skippedMsg =
           result.skipped && result.skipped > 0
@@ -943,8 +944,6 @@ function TemplateItemRow({
     });
   };
 
-  const Icon = item.category_icon ? getCategoryIcon(item.category_icon) : null;
-
   const formatQuantity = (qty: number) => {
     return qty % 1 === 0 ? qty.toFixed(0) : qty.toString();
   };
@@ -997,7 +996,9 @@ function TemplateItemRow({
 
         {!isEditing && item.category_name && (
           <span className="flex shrink-0 items-center gap-1 text-xs text-text-tertiary">
-            {Icon && <Icon size={12} />}
+            {item.category_icon && (
+              <CategoryIcon name={item.category_icon} size={12} />
+            )}
             {item.category_name}
           </span>
         )}
