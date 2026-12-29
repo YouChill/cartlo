@@ -37,6 +37,8 @@ import {
   isSchemaOutOfDateError,
   setPassword,
 } from '@/lib/password-reset';
+import { atomically } from '@/lib/db/atomically';
+import { getFamilyOf, isMember, lockFamily } from '@/lib/family';
 import { notifyListUpdate } from '@/lib/pusher/server';
 import { setFamilyProductCategory } from '@/lib/shopping/family-products';
 import { RATE_LIMIT_MESSAGE, clientIp, rateLimit } from '@/lib/rate-limit';
@@ -197,15 +199,9 @@ export async function sendInviteEmail(
     return { error: 'Nie należysz do żadnej rodziny.', success: false };
   }
 
-  const { families } = await import('@/lib/db/schema');
-  const [family] = await db
-    .select({ name: families.name, inviteCode: families.inviteCode })
-    .from(families)
-    .where(eq(families.id, profile.familyId))
-    .limit(1);
-
+  const family = await getFamilyOf(userId);
   if (!family) {
-    return { error: 'Nie znaleziono rodziny.', success: false };
+    return { error: 'Nie należysz do żadnej rodziny.', success: false };
   }
 
   if (!isEmailConfigured()) {
@@ -346,21 +342,26 @@ export async function generateApiKey(): Promise<{
 
     const agentProfileId = await ensureAgentProfile(profile.familyId);
 
-    // One active key per family — generating a new one revokes the old
-    await db
-      .update(apiKeys)
-      .set({ revokedAt: new Date() })
-      .where(
-        and(eq(apiKeys.familyId, profile.familyId), isNull(apiKeys.revokedAt)),
-      );
-
+    // One active key per family — generating a new one revokes the old.
+    // Only for someone still in the family: a person being removed right now
+    // must not walk away with a working key.
     const apiKey = generateApiKeyString();
-    await db.insert(apiKeys).values({
-      familyId: profile.familyId,
-      agentProfileId,
-      keyHash: hashApiKey(apiKey),
-      keyPrefix: apiKey.slice(0, 16),
-    });
+    const { familyId } = profile;
+    const stillMember = isMember(familyId, userId);
+    const [, , created] = await atomically([
+      lockFamily(familyId),
+      sql`UPDATE api_keys SET revoked_at = now()
+          WHERE family_id = ${familyId} AND revoked_at IS NULL
+            AND ${stillMember}`,
+      sql`INSERT INTO api_keys (family_id, agent_profile_id, key_hash, key_prefix)
+          SELECT ${familyId}::uuid, ${agentProfileId}::uuid,
+            ${hashApiKey(apiKey)}, ${apiKey.slice(0, 16)}
+          WHERE ${stillMember}
+          RETURNING id`,
+    ]);
+    if (created.length === 0) {
+      return { success: false, error: 'Nie należysz do rodziny' };
+    }
 
     revalidatePath('/settings');
     return { success: true, apiKey };

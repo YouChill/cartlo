@@ -1,13 +1,26 @@
 import { PGlite } from '@electric-sql/pglite';
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { vector } from '@electric-sql/pglite-pgvector';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import * as schema from '@/lib/db/schema';
 
 export const pg = new PGlite({ extensions: { vector, pg_trgm } });
-export const db = drizzle(pg, { schema });
+const pgliteDb = drizzle(pg, { schema });
+
+/** Like the Neon driver, whose `batch` runs everything in one transaction. */
+const batch = (queries: { getSQL: () => SQL }[]) =>
+  pg.transaction(async (tx) => {
+    const txDb = drizzle(tx as unknown as PGlite, { schema });
+    const results = [];
+    for (const query of queries) {
+      results.push(await txDb.execute(query.getSQL()));
+    }
+    return results;
+  });
+
+export const db = Object.assign(pgliteDb, { batch });
 
 /** Create the tables with the real migrations. Call once per test file. */
 export async function createSchema(): Promise<void> {

@@ -2,13 +2,8 @@ import { redirect } from 'next/navigation';
 import { eq, and, or, asc, isNull } from 'drizzle-orm';
 import { getCurrentUserId } from '@/lib/auth';
 import { db } from '@/lib/db';
-import {
-  profiles,
-  users,
-  families,
-  categories,
-  apiKeys,
-} from '@/lib/db/schema';
+import { profiles, users, categories, apiKeys } from '@/lib/db/schema';
+import { getFamilyOf } from '@/lib/family';
 import { SettingsClient } from './settings-client';
 import { ProductCategories } from '@/components/settings/product-categories';
 
@@ -44,11 +39,7 @@ export default async function SettingsPage({ searchParams }: Props) {
 
   if (!profile?.familyId) redirect('/onboarding');
 
-  const [family] = await db
-    .select({ inviteCode: families.inviteCode })
-    .from(families)
-    .where(eq(families.id, profile.familyId))
-    .limit(1);
+  const family = await getFamilyOf(userId);
 
   const [activeApiKey] = await db
     .select({

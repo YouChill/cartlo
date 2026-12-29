@@ -1,6 +1,10 @@
+import Link from 'next/link';
 import { eq } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { families } from '@/lib/db/schema';
+import { ClearListSnapshot } from '@/components/clear-list-snapshot';
+import { getCurrentUserId } from '@/lib/auth';
+import { getUserProfile } from '@/lib/profile';
 import { JoinForm } from './join-form';
 
 export const metadata = {
@@ -16,19 +20,49 @@ export default async function JoinPage({ params }: Props) {
 
   // Validate invite code server-side
   const [family] = await db
-    .select({ name: families.name })
+    .select({ id: families.id, name: families.name })
     .from(families)
     .where(eq(families.inviteCode, code))
     .limit(1);
 
+  const userId = await getCurrentUserId();
+  const profile = userId ? await getUserProfile(userId) : null;
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-[var(--background)] px-4">
+      {/* Someone removed from a family must not keep its list */}
+      {userId && !profile?.familyId && <ClearListSnapshot />}
       <div className="w-full max-w-sm">
         <div className="mb-8 text-center">
           <h1 className="text-2xl font-bold text-text-primary">Cartlo</h1>
         </div>
 
-        {family ? (
+        {family && profile?.familyId ? (
+          <div className="rounded-2xl border border-border bg-surface p-6 text-center shadow-md">
+            <h2 className="text-lg font-bold text-text-primary">
+              {profile.familyId === family.id
+                ? `Jesteś w rodzinie „${family.name}”`
+                : 'Już należysz do rodziny'}
+            </h2>
+            {profile.familyId === family.id ? (
+              <p className="mt-2 text-sm text-text-secondary">
+                To link dla osób, które chcesz do niej zaprosić.{' '}
+                <Link href="/" className="font-semibold underline">
+                  Przejdź do listy
+                </Link>
+              </p>
+            ) : (
+              <p className="mt-2 text-sm text-text-secondary">
+                Aby dołączyć do „{family.name}”, najpierw odejdź z obecnej
+                rodziny na stronie{' '}
+                <Link href="/family" className="font-semibold underline">
+                  Rodzina
+                </Link>
+                .
+              </p>
+            )}
+          </div>
+        ) : family ? (
           <JoinForm code={code} familyName={family.name} />
         ) : (
           <div className="rounded-2xl border border-border bg-surface p-6 shadow-md">
