@@ -1,117 +1,168 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { asc, isNotNull } from 'drizzle-orm';
-import { products, shoppingItems } from '@/lib/db/schema';
+import { PGlite } from '@electric-sql/pglite';
+import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
+import { vector } from '@electric-sql/pglite-pgvector';
+import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
+import { drizzle } from 'drizzle-orm/pglite';
+import { migrate } from 'drizzle-orm/pglite/migrator';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as schema from '@/lib/db/schema';
 import {
-  clearData,
-  createCategory,
-  createFamily,
-  createProduct,
-  createSchema,
-  createUser,
-  db,
-  listItems,
-  pg,
-} from './helpers/db';
+  MIGRATIONS_FOLDER,
+  adoptExistingDatabase,
+} from '../scripts/migrations.mjs';
 
-const DIR = join(process.cwd(), 'drizzle');
-const run = (file: string) => pg.exec(readFileSync(join(DIR, file), 'utf8'));
+let pg: PGlite;
 
-beforeAll(createSchema);
-beforeEach(clearData);
+beforeEach(() => {
+  pg = new PGlite({ extensions: { vector, pg_trgm } });
+});
+afterEach(() => pg.close());
 
-describe('SQL files in drizzle/', () => {
-  const migrations = readdirSync(DIR).filter((f) =>
-    /^migration_.*\.sql$/.test(f),
+const query = async (text: string, params?: unknown[]) =>
+  (await pg.query<Record<string, unknown>>(text, params)).rows;
+
+/** What scripts/migrate.mjs does, on this test's database. */
+async function runMigrations() {
+  const adopted = await adoptExistingDatabase(query);
+  await migrate(drizzle(pg), { migrationsFolder: MIGRATIONS_FOLDER });
+  return adopted;
+}
+
+const readJson = (path: string) =>
+  JSON.parse(readFileSync(join(MIGRATIONS_FOLDER, 'meta', path), 'utf8'));
+
+/** Columns, constraints and indexes, to compare two databases. */
+const catalog = () =>
+  query(`
+    SELECT table_name || '.' || column_name || ' ' || udt_name || ' '
+      || is_nullable || ' ' || coalesce(column_default, '') AS item
+    FROM information_schema.columns WHERE table_schema = 'public'
+    UNION ALL
+    SELECT conrelid::regclass || ' ' || conname || ' '
+      || pg_get_constraintdef(oid)
+    FROM pg_constraint WHERE connamespace = 'public'::regnamespace
+    UNION ALL
+    SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'
+    ORDER BY 1
+  `);
+
+/** A database as production was before migrations were recorded. */
+async function createLegacyDatabase() {
+  const [baseline] = readJson('_journal.json').entries;
+  await pg.exec(
+    readFileSync(join(MIGRATIONS_FOLDER, `${baseline.tag}.sql`), 'utf8'),
   );
+  await pg.exec(`
+    DROP INDEX products_global_name_uq;
+    ALTER TABLE api_keys RENAME CONSTRAINT
+      api_keys_agent_profile_id_profiles_id_fk TO api_keys_agent_profile_id_fkey;
+    ALTER TABLE api_keys RENAME CONSTRAINT
+      api_keys_family_id_families_id_fk TO api_keys_family_id_fkey;
+    ALTER TABLE api_keys RENAME CONSTRAINT
+      api_keys_key_hash_unique TO api_keys_key_hash_key;
+    ALTER TABLE password_reset_tokens RENAME CONSTRAINT
+      password_reset_tokens_token_hash_unique
+      TO password_reset_tokens_token_hash_key;
+    ALTER TABLE password_reset_tokens RENAME CONSTRAINT
+      password_reset_tokens_user_id_users_id_fk
+      TO password_reset_tokens_user_id_fkey;
+    ALTER TABLE template_items RENAME CONSTRAINT
+      template_items_category_id_categories_id_fk
+      TO template_items_category_id_fkey;
+    ALTER TABLE template_items RENAME CONSTRAINT
+      template_items_template_id_templates_id_fk
+      TO template_items_template_id_fkey;
+    ALTER TABLE templates RENAME CONSTRAINT
+      templates_created_by_profiles_id_fk TO templates_created_by_fkey;
+    ALTER TABLE templates RENAME CONSTRAINT
+      templates_family_id_families_id_fk TO templates_family_id_fkey;
+  `);
+}
 
-  // The README promises they can be run again safely.
-  it.each(migrations)('%s runs twice on the current schema', async (file) => {
-    await run(file);
-    await run(file);
-  });
+it('no migration is missing for lib/db/schema.ts', async () => {
+  const { entries } = readJson('_journal.json');
+  const prefix = entries.at(-1).tag.split('_')[0];
+  const pending = await generateMigration(
+    readJson(`${prefix}_snapshot.json`),
+    generateDrizzleJson(schema),
+  );
+  expect(pending, 'run: npm run db:generate').toEqual([]);
+});
 
-  it('seed.sql can be run again without adding products', async () => {
-    await run('seed.sql');
-    const count = await db.$count(products);
-    expect(count).toBeGreaterThan(100);
-    await run('seed.sql');
-    expect(await db.$count(products)).toBe(count);
+describe('a new database', () => {
+  it('can be set up, seeded and migrated again', async () => {
+    expect(await runMigrations()).toBe(false);
+    const seed = readFileSync(join(process.cwd(), 'drizzle/seed.sql'), 'utf8');
+    await pg.exec(seed);
+    const count = () => query('SELECT count(*)::int AS n FROM products');
+    const [{ n }] = await count();
+    expect(n).toBeGreaterThan(100);
+
+    expect(await runMigrations()).toBe(false);
+    await pg.exec(seed);
+    expect(await count()).toEqual([{ n }]);
   });
 });
 
-describe('migration_products_family_name_uq.sql', () => {
-  it('merges names that differ only in case, keeping a category', async () => {
-    const familyId = await createFamily();
-    const otherId = await createFamily();
-    const [a, b] = [await createCategory('A'), await createCategory('B')];
-    await pg.exec('DROP INDEX products_family_name_uq');
+describe('a database from before recorded migrations', () => {
+  it('ends up identical to a new one', async () => {
+    await runMigrations();
+    const expected = await catalog();
+    await pg.close();
 
-    await createProduct({ name: 'Hummus', familyId, usageCount: 5 });
-    await createProduct({
-      name: 'hummus',
-      familyId,
-      categoryId: a,
-      usageCount: 1,
-    });
-    await createProduct({
-      name: 'Ser',
-      familyId,
-      categoryId: a,
-      usageCount: 1,
-    });
-    await createProduct({
-      name: 'SER',
-      familyId,
-      categoryId: b,
-      usageCount: 9,
-    });
-    await createProduct({ name: 'ser', familyId: otherId, usageCount: 1 });
+    pg = new PGlite({ extensions: { vector, pg_trgm } });
+    await createLegacyDatabase();
+    expect(await catalog()).not.toEqual(expected);
+    expect(await runMigrations()).toBe(true);
+    expect(await catalog()).toEqual(expected);
+    expect(
+      await query(
+        'SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations',
+      ),
+    ).toEqual([{ n: readJson('_journal.json').entries.length }]);
 
-    await run('migration_products_family_name_uq.sql');
+    expect(await runMigrations()).toBe(false);
+  });
 
-    const rows = await db
-      .select()
-      .from(products)
-      .where(isNotNull(products.familyId))
-      .orderBy(asc(products.usageCount));
-    expect(rows).toMatchObject([
-      { name: 'ser', familyId: otherId, usageCount: 1 },
-      { name: 'hummus', categoryId: a, usageCount: 6 },
-      { name: 'SER', categoryId: b, usageCount: 10 },
+  it('keeps its data, merging only repeated global products', async () => {
+    await createLegacyDatabase();
+    await pg.exec(`
+      INSERT INTO families (id, name, invite_code)
+        VALUES ('f0000000-0000-0000-0000-000000000000', 'Rodzina', 'kod');
+      INSERT INTO categories (id, name, icon, sort_order) VALUES
+        ('c0000000-0000-0000-0000-000000000001', 'A', 'x', 1),
+        ('c0000000-0000-0000-0000-000000000002', 'B', 'x', 2);
+      INSERT INTO products (name, category_id, family_id, usage_count) VALUES
+        ('Cukier', 'c0000000-0000-0000-0000-000000000001', NULL, 3),
+        ('cukier', 'c0000000-0000-0000-0000-000000000002', NULL, 1),
+        ('Kawa', NULL, NULL, 9),
+        ('Kawa', 'c0000000-0000-0000-0000-000000000002', NULL, 0),
+        ('Cukier', 'c0000000-0000-0000-0000-000000000002',
+          'f0000000-0000-0000-0000-000000000000', 5);
+    `);
+    await runMigrations();
+    expect(
+      await query(`
+        SELECT p.name, c.name AS category, p.family_id IS NULL AS global,
+          usage_count
+        FROM products p LEFT JOIN categories c ON c.id = category_id
+        ORDER BY p.name, global
+      `),
+    ).toEqual([
+      { name: 'Cukier', category: 'B', global: false, usage_count: 5 },
+      { name: 'Cukier', category: 'A', global: true, usage_count: 4 },
+      { name: 'Kawa', category: 'B', global: true, usage_count: 9 },
     ]);
   });
-});
 
-describe('migration_shopping_items_active_uq.sql', () => {
-  it('merges active duplicates into the newest, sparing checked', async () => {
-    const familyId = await createFamily();
-    const addedBy = await createUser(familyId);
+  it('is refused when it is not up to date', async () => {
+    await createLegacyDatabase();
     await pg.exec('DROP INDEX shopping_items_active_name_uq');
-    const item = (productName: string, day: number, isChecked = false) => ({
-      familyId,
-      addedBy,
-      productName,
-      isChecked,
-      createdAt: new Date(Date.UTC(2026, 0, day)),
-    });
-    await db
-      .insert(shoppingItems)
-      .values([
-        item('Mleko', 1),
-        item('MLEKO', 3),
-        item('mleko', 2),
-        item('Mleko', 4, true),
-        item('Mleko', 5, true),
-      ]);
-
-    await run('migration_shopping_items_active_uq.sql');
-
-    const left = await listItems(familyId);
-    expect(left.filter((i) => i.isChecked)).toHaveLength(2);
-    expect(left.filter((i) => !i.isChecked)).toMatchObject([
-      { productName: 'MLEKO' },
-    ]);
+    await expect(runMigrations()).rejects.toThrow('not up to date');
+    expect(
+      await query(`SELECT to_regclass('drizzle.__drizzle_migrations') AS t`),
+    ).toEqual([{ t: null }]);
   });
 });

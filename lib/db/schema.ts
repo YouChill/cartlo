@@ -144,45 +144,52 @@ export const products = pgTable(
     uniqueIndex('products_family_name_uq')
       .on(sql`lower(${table.name})`, table.familyId)
       .where(sql`${table.familyId} IS NOT NULL`),
-    // Autocomplete matches with `name ILIKE '%…%'`, which no B-tree index can
-    // serve. Requires the pg_trgm extension — created in
-    // drizzle/migration_products_search_idx.sql.
-    index('products_name_trgm_idx').using(
-      'gin',
-      sql`${table.name} gin_trgm_ops`,
-    ),
+    // Serves substring matches (`name ILIKE '%…%'`), which no B-tree can.
+    index('products_name_trgm_idx').using('gin', table.name.op('gin_trgm_ops')),
+    // Nearest neighbours for the category guess and semantic suggestions.
+    index('idx_products_embedding')
+      .using('hnsw', table.embedding.op('vector_cosine_ops'))
+      .with({ m: 16, ef_construction: 64 }),
   ],
 );
 
-export const templates = pgTable('templates', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  familyId: uuid('family_id')
-    .notNull()
-    .references(() => families.id, { onDelete: 'cascade' }),
-  name: text('name').notNull(),
-  createdBy: uuid('created_by')
-    .notNull()
-    .references(() => profiles.id, { onDelete: 'cascade' }),
-  createdAt: timestamp('created_at', { withTimezone: true })
-    .notNull()
-    .defaultNow(),
-});
+export const templates = pgTable(
+  'templates',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    familyId: uuid('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    createdBy: uuid('created_by')
+      .notNull()
+      .references(() => profiles.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [index('idx_templates_family_id').on(table.familyId)],
+);
 
-export const templateItems = pgTable('template_items', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  templateId: uuid('template_id')
-    .notNull()
-    .references(() => templates.id, { onDelete: 'cascade' }),
-  productName: text('product_name').notNull(),
-  categoryId: uuid('category_id').references(() => categories.id, {
-    onDelete: 'set null',
-  }),
-  quantity: numeric('quantity', { precision: 10, scale: 2 })
-    .notNull()
-    .default('1'),
-  unit: text('unit').notNull().default('szt'),
-  sortOrder: integer('sort_order').notNull().default(0),
-});
+export const templateItems = pgTable(
+  'template_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    templateId: uuid('template_id')
+      .notNull()
+      .references(() => templates.id, { onDelete: 'cascade' }),
+    productName: text('product_name').notNull(),
+    categoryId: uuid('category_id').references(() => categories.id, {
+      onDelete: 'set null',
+    }),
+    quantity: numeric('quantity', { precision: 10, scale: 2 })
+      .notNull()
+      .default('1'),
+    unit: text('unit').notNull().default('szt'),
+    sortOrder: integer('sort_order').notNull().default(0),
+  },
+  (table) => [index('idx_template_items_template_id').on(table.templateId)],
+);
 
 export const apiKeys = pgTable(
   'api_keys',

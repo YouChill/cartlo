@@ -1,4 +1,5 @@
 {
+  "buildCommand": "node scripts/migrate.mjs --deploy && npm run build",
   "regions": ["fra1"],
   "crons": [
     {

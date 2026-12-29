@@ -37,11 +37,8 @@ npm install
 cp .env.local.example .env.local
 # Uzupelnij wartosci w .env.local
 
-# Migracja bazy danych
-npm run db:push
-
-# Uruchomienie pgvector (jednorazowo na bazie Neon)
-# Wykonaj zawartosc drizzle/migration_embeddings.sql
+# Utworzenie lub aktualizacja bazy danych (z .env.local)
+npm run db:migrate
 
 # Seed danych (kategorie + produkty)
 # Wykonaj zawartosc drizzle/seed.sql
@@ -69,13 +66,13 @@ Aplikacja dostepna pod [http://localhost:3000](http://localhost:3000).
 
 \* Bez `OPENAI_API_KEY` aplikacja dziala normalnie, ale bez inteligentnej kategoryzacji i wyszukiwania semantycznego.
 
-Bez konfiguracji SMTP zaproszenia trzeba wysylac linkiem recznie, a resetowanie hasla jest niedostepne. Reset hasla wymaga migracji `drizzle/migration_password_reset.sql` oraz wczesniejszej `drizzle/migration_login_disabled.sql`. Wylogowywanie sesji i limity prob wymagaja `drizzle/migration_session_version_rate_limits.sql` — wykonaj ja przed wdrozeniem kodu; bez niej istniejace sesje i logowanie dzialaja, ale rejestracja, zmiana hasla i pierwsze generowanie klucza API zwracaja blad, a limity nie sa egzekwowane. Wszystkie pliki `drizzle/migration_*.sql` sa idempotentne — mozna je bezpiecznie wykonac ponownie.
+Bez konfiguracji SMTP zaproszenia trzeba wysylac linkiem recznie, a resetowanie hasla jest niedostepne.
 
 Zuzyte i przeterminowane tokeny resetu oraz zakonczone okna limitow prob sa usuwane raz dziennie przez Vercel Cron (`vercel.json` → `/api/cron/cleanup-password-reset-tokens`). Endpoint wymaga naglowka `Authorization: Bearer <CRON_SECRET>`; bez ustawionego `CRON_SECRET` odpowiada 503. Recznie: `curl -X POST -H "Authorization: Bearer $CRON_SECRET" https://your-app.vercel.app/api/cron/cleanup-password-reset-tokens`.
 
 ## API dla agenta (/api/v1)
 
-Aplikacja wystawia REST API pozwalajace zewnetrznemu agentowi (np. asystentowi AI) czytac i edytowac liste zakupow rodziny. Klucz API generuje sie per rodzina w **Ustawienia → Klucz API (Agent AI)**; pozycje dodane przez API sa podpisane profilem „Agent". Szczegoly i przyklady: [docs/api.md](docs/api.md). Wymagana migracja: `drizzle/migration_api_keys.sql` (lub `npm run db:push`).
+Aplikacja wystawia REST API pozwalajace zewnetrznemu agentowi (np. asystentowi AI) czytac i edytowac liste zakupow rodziny. Klucz API generuje sie per rodzina w **Ustawienia → Klucz API (Agent AI)**; pozycje dodane przez API sa podpisane profilem „Agent". Szczegoly i przyklady: [docs/api.md](docs/api.md).
 
 ## Inteligentna kategoryzacja produktow
 
@@ -109,17 +106,26 @@ curl -X POST https://your-app.vercel.app/api/embeddings/seed \
 | `npm run typecheck`   | Sprawdzenie typow            |
 | `npm test`            | Testy (Vitest)               |
 | `npm run format`      | Prettier                     |
-| `npm run db:push`     | Push schematu do bazy        |
-| `npm run db:generate` | Generowanie migracji         |
-| `npm run db:migrate`  | Uruchomienie migracji        |
+| `npm run db:generate` | Nowa migracja ze schema.ts   |
+| `npm run db:migrate`  | Wykonanie zaleglych migracji |
 | `npm run db:studio`   | Drizzle Studio (GUI do bazy) |
+
+## Migracje bazy
+
+Schemat zmienia sie tylko przez pliki w `drizzle/migrations`. Baza sama pamieta, ktore juz wykonano (tabela `drizzle.__drizzle_migrations`).
+
+1. Zmien `lib/db/schema.ts` i uruchom `npm run db:generate -- --name krotki_opis`. Przejrzyj wygenerowany SQL; zmiany danych dopisz recznie.
+2. `npm run db:migrate` wykonuje zalegle migracje na bazie z `.env.local`.
+3. Na produkcji robi to build na Vercel (`buildCommand` w `vercel.json`), zanim nowa wersja zacznie dzialac. Buildy Preview nie ruszaja bazy. Gdy migracja sie nie uda, baza zostaje bez zmian, a wdrozenie jest przerywane.
+
+Przez chwile po migracji dziala jeszcze stary kod, a po cofnieciu wdrozenia nawet dluzej. **Kazda migracja musi wiec dzialac takze z poprzednia wersja kodu.** Usuwanie kolumn i zaostrzanie regul rozbij na dwa wdrozenia: najpierw kod, ktory juz tego nie potrzebuje, potem migracja. Nie edytuj plikow, ktore trafily juz na produkcje.
 
 ## Dane i duplikaty
 
-Produkt jest na aktywnej liscie rodziny tylko raz, bez wzgledu na wielkosc liter. Gdy cofniesz „kupione”, a ten sam produkt dodano juz ponownie, zostaje nowsza pozycja ze swoja iloscia. Pilnuje tego indeks z `drizzle/migration_shopping_items_active_uq.sql` — wykonaj te migracje po wdrozeniu kodu.
+Produkt jest na aktywnej liscie rodziny tylko raz, bez wzgledu na wielkosc liter. Gdy cofniesz „kupione”, a ten sam produkt dodano juz ponownie, zostaje nowsza pozycja ze swoja iloscia. Pilnuje tego indeks `shopping_items_active_name_uq`.
 
 ## Testy i CI
 
-Testy w `tests/` dzialaja bez zadnej konfiguracji: kazdy plik uruchamia wlasnego Postgresa w pamieci (PGlite) ze schematem z `lib/db/schema.ts`. Sesja, Pusher i OpenAI sa podmienione w `tests/setup.ts`. PGlite wykonuje zapytania po kolei, wiec wyscigow miedzy rownoleglymi zapisami te testy nie wykryja. Nie wykryja tez brakujacej migracji: po zmianie w `lib/db/schema.ts` trzeba samemu dodac plik SQL w `drizzle/`.
+Testy w `tests/` dzialaja bez zadnej konfiguracji: kazdy plik uruchamia wlasnego Postgresa w pamieci (PGlite) i wykonuje na nim migracje. Sesja, Pusher i OpenAI sa podmienione w `tests/setup.ts`. PGlite wykonuje zapytania po kolei, wiec wyscigow miedzy rownoleglymi zapisami te testy nie wykryja. Osobny test sprawdza, czy do zmian w `lib/db/schema.ts` jest migracja.
 
 Na kazdym PR i po merge do `main` GitHub Actions (`.github/workflows/ci.yml`) uruchamia lint, sprawdzenie typow, testy i build.

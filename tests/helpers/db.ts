@@ -1,22 +1,17 @@
 import { PGlite } from '@electric-sql/pglite';
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { vector } from '@electric-sql/pglite-pgvector';
-import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
+import { migrate } from 'drizzle-orm/pglite/migrator';
 import * as schema from '@/lib/db/schema';
 
 export const pg = new PGlite({ extensions: { vector, pg_trgm } });
 export const db = drizzle(pg, { schema });
 
-/** Create the tables from lib/db/schema.ts. Call once per test file. */
+/** Create the tables with the real migrations. Call once per test file. */
 export async function createSchema(): Promise<void> {
-  await pg.exec('CREATE EXTENSION vector; CREATE EXTENSION pg_trgm;');
-  const statements = await generateMigration(
-    generateDrizzleJson({}),
-    generateDrizzleJson(schema),
-  );
-  for (const statement of statements) await pg.exec(statement);
+  await migrate(db, { migrationsFolder: 'drizzle/migrations' });
 }
 
 export async function clearData(): Promise<void> {
