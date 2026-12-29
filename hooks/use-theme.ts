@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useSyncExternalStore } from 'react';
 
 type Theme = 'light' | 'dark' | 'system';
 
@@ -16,16 +16,28 @@ function applyTheme(theme: Theme) {
   document.documentElement.classList.toggle('dark', resolved === 'dark');
 }
 
-export function useTheme() {
-  const [theme, setThemeState] = useState<Theme>('system');
+const STORAGE_KEY = 'cartlo-theme';
+const listeners = new Set<() => void>();
 
-  // Initialize from localStorage
-  useEffect(() => {
-    const stored = localStorage.getItem('cartlo-theme') as Theme | null;
-    const initial = stored ?? 'system';
-    setThemeState(initial);
-    applyTheme(initial);
-  }, []);
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function readTheme(): Theme {
+  return (localStorage.getItem(STORAGE_KEY) as Theme | null) ?? 'system';
+}
+
+export function useTheme() {
+  const theme = useSyncExternalStore<Theme>(
+    subscribe,
+    readTheme,
+    () => 'system',
+  );
+
+  // Read the stored value: while hydrating, `theme` is still the server's
+  // 'system', and applying that would undo the inline script in the layout.
+  useEffect(() => applyTheme(readTheme()), [theme]);
 
   // Listen for system theme changes when theme is 'system'
   useEffect(() => {
@@ -38,9 +50,8 @@ export function useTheme() {
   }, [theme]);
 
   const setTheme = useCallback((newTheme: Theme) => {
-    setThemeState(newTheme);
-    localStorage.setItem('cartlo-theme', newTheme);
-    applyTheme(newTheme);
+    localStorage.setItem(STORAGE_KEY, newTheme);
+    listeners.forEach((notify) => notify());
   }, []);
 
   return { theme, setTheme };

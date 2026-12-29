@@ -901,7 +901,7 @@ export async function importTemplate(
 // Use template (add to shopping list)
 // ---------------------------------------------------------------------------
 
-export async function useTemplate(templateId: string): Promise<{
+export async function applyTemplate(templateId: string): Promise<{
   success: boolean;
   error?: string;
   added?: number;
