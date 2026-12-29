@@ -88,12 +88,37 @@ describe('joining a family', () => {
   });
 });
 
+describe('two requests at once', () => {
+  it('join only one of two families', async () => {
+    await createFamily('A');
+    await createFamily('B');
+    const [a, b] = await db.select().from(families);
+    signInAs(await createUser(null));
+    const results = await Promise.all([join(a.inviteCode), join(b.inviteCode)]);
+    expect(results.filter((r) => r.success)).toHaveLength(1);
+  });
+});
+
+describe('an account whose registration stopped halfway', () => {
+  it.each(['create', 'join'])('can still %s a family', async (how) => {
+    await createFamily('Kowalscy');
+    const [{ inviteCode }] = await db.select().from(families);
+    const userId = await createUser(null);
+    await db.delete(profiles).where(eq(profiles.id, userId));
+    signInAs(userId);
+
+    const result = await (how === 'create' ? create('Nowa') : join(inviteCode));
+    expect(result.error).toBeNull();
+    expect(await familyOf(userId)).not.toBeNull();
+  });
+});
+
 describe('the onboarding page', () => {
   it('is only for signed-in users without a family (#80)', async () => {
     signInAs(null);
-    await expect(OnboardingPage()).rejects.toThrow('REDIRECT /login');
+    await expect(OnboardingPage()).rejects.toThrow(/^REDIRECT \/login$/);
     signInAs(await createUser(await createFamily()));
-    await expect(OnboardingPage()).rejects.toThrow('REDIRECT /');
+    await expect(OnboardingPage()).rejects.toThrow(/^REDIRECT \/$/);
     signInAs(await createUser(null));
     await expect(OnboardingPage()).resolves.toBeTruthy();
   });

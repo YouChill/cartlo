@@ -2,22 +2,26 @@
 
 import { redirect } from 'next/navigation';
 import { nanoid } from 'nanoid';
-import { and, eq, isNull } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { getCurrentUserId } from '@/lib/auth';
 import { db } from '@/lib/db';
-import { families, profiles } from '@/lib/db/schema';
+import { families } from '@/lib/db/schema';
+import { assignFamily } from '@/lib/family';
 import { getUserProfile } from '@/lib/profile';
 
 export type OnboardingFormState = {
   error: string | null;
   inviteCode: string | null;
   familyName: string | null;
+  /** The user has a list already; offer the way there. */
+  hasFamily?: boolean;
 };
 
 const ALREADY_IN_FAMILY: OnboardingFormState = {
   error: 'Już należysz do rodziny.',
   inviteCode: null,
   familyName: null,
+  hasFamily: true,
 };
 
 export async function createFamily(
@@ -67,13 +71,13 @@ export async function createFamily(
   }
 
   // Only while there is still no family: two submits may run at once.
-  const assigned = await db
-    .update(profiles)
-    .set({ familyId: family.id, displayName })
-    .where(and(eq(profiles.id, userId), isNull(profiles.familyId)))
-    .returning({ id: profiles.id });
+  const assigned = await assignFamily({
+    userId,
+    familyId: family.id,
+    displayName,
+  });
 
-  if (assigned.length === 0) {
+  if (!assigned) {
     await db.delete(families).where(eq(families.id, family.id));
     return ALREADY_IN_FAMILY;
   }

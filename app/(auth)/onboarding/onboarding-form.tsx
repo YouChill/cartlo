@@ -80,6 +80,14 @@ export function OnboardingForm() {
             {state.error && (
               <div className="rounded-lg bg-error-bg px-3 py-2 text-sm text-error-text">
                 {state.error}
+                {state.hasFamily && (
+                  <>
+                    {' '}
+                    <Link href="/" className="font-semibold underline">
+                      Przejdź do listy
+                    </Link>
+                  </>
+                )}
               </div>
             )}
 
