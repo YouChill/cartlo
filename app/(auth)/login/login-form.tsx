@@ -11,9 +11,11 @@ const initialState: AuthFormState = { error: null };
 export function LoginForm({
   joinCode,
   passwordReset = false,
+  callbackUrl,
 }: {
   joinCode?: string;
   passwordReset?: boolean;
+  callbackUrl?: string;
 }) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [loginState, loginAction, loginPending] = useActionState(
@@ -47,8 +49,11 @@ export function LoginForm({
       )}
 
       <form action={isLogin ? loginAction : registerAction}>
-        {/* Pass joinCode as hidden field so server actions can use it */}
+        {/* Pass joinCode and callbackUrl as hidden fields so server actions can use them */}
         {joinCode && <input type="hidden" name="joinCode" value={joinCode} />}
+        {callbackUrl && (
+          <input type="hidden" name="callbackUrl" value={callbackUrl} />
+        )}
 
         <div className="space-y-4">
           <div>

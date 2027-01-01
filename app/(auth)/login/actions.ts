@@ -5,6 +5,10 @@ import { redirect } from 'next/navigation';
 import bcrypt from 'bcryptjs';
 import { eq } from 'drizzle-orm';
 import { LoginRateLimitError, isReservedEmailDomain, signIn } from '@/lib/auth';
+import {
+  buildOnboardingRedirectPath,
+  sanitizeCallbackUrl,
+} from '@/lib/auth-redirect';
 import { db } from '@/lib/db';
 import { users, profiles } from '@/lib/db/schema';
 import { RATE_LIMIT_MESSAGE, clientIp, rateLimit } from '@/lib/rate-limit';
@@ -20,6 +24,9 @@ export async function login(
   const email = formData.get('email') as string;
   const password = formData.get('password') as string;
   const joinCode = (formData.get('joinCode') as string) || null;
+  const callbackUrl = sanitizeCallbackUrl(
+    formData.get('callbackUrl') as string | null,
+  );
 
   if (!email || !password) {
     return { error: 'Wypełnij wszystkie pola.' };
@@ -58,13 +65,13 @@ export async function login(
       .limit(1);
 
     if (profile?.familyId) {
-      redirect('/');
+      redirect(callbackUrl ?? '/');
     } else {
-      redirect('/onboarding');
+      redirect(buildOnboardingRedirectPath(callbackUrl));
     }
   }
 
-  redirect('/');
+  redirect(callbackUrl ?? '/');
 }
 
 export async function register(
@@ -75,6 +82,9 @@ export async function register(
   const password = formData.get('password') as string;
   const confirmPassword = formData.get('confirmPassword') as string;
   const joinCode = (formData.get('joinCode') as string) || null;
+  const callbackUrl = sanitizeCallbackUrl(
+    formData.get('callbackUrl') as string | null,
+  );
 
   if (!email || !password || !confirmPassword) {
     return { error: 'Wypełnij wszystkie pola.' };
@@ -150,5 +160,5 @@ export async function register(
     redirect(`/join/${joinCode}`);
   }
 
-  redirect('/onboarding');
+  redirect(buildOnboardingRedirectPath(callbackUrl));
 }

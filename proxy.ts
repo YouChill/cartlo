@@ -1,4 +1,5 @@
 import { auth } from '@/lib/auth';
+import { sanitizeCallbackUrl } from '@/lib/auth-redirect';
 import { NextResponse } from 'next/server';
 
 // Routes accessible without authentication
@@ -29,16 +30,35 @@ export default auth((req) => {
 
   // Not logged in — redirect to /login (unless already on public route)
   if (!isLoggedIn && !isPublicRoute) {
+    const callbackUrl = sanitizeCallbackUrl(pathname + req.nextUrl.search);
     const url = req.nextUrl.clone();
     url.pathname = '/login';
+    url.search = '';
+    if (callbackUrl && callbackUrl !== '/') {
+      url.searchParams.set('callbackUrl', callbackUrl);
+    }
     return NextResponse.redirect(url);
   }
 
-  // Logged in — don't let them visit /login (preserve join redirect)
+  // Logged in — don't let them visit /login (preserve join or callbackUrl redirect)
   if (isLoggedIn && pathname === '/login') {
-    const url = req.nextUrl.clone();
     const joinCode = req.nextUrl.searchParams.get('join');
-    url.pathname = joinCode ? `/join/${joinCode}` : '/';
+    if (joinCode) {
+      const url = req.nextUrl.clone();
+      url.pathname = `/join/${joinCode}`;
+      url.search = '';
+      return NextResponse.redirect(url);
+    }
+
+    const callbackUrl =
+      sanitizeCallbackUrl(req.nextUrl.searchParams.get('callbackUrl')) ??
+      sanitizeCallbackUrl(req.nextUrl.searchParams.get('next'));
+    if (callbackUrl) {
+      return NextResponse.redirect(new URL(callbackUrl, req.nextUrl.origin));
+    }
+
+    const url = req.nextUrl.clone();
+    url.pathname = '/';
     url.search = '';
     return NextResponse.redirect(url);
   }
