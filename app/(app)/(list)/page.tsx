@@ -4,16 +4,32 @@ import { getUserProfile } from '@/lib/profile';
 import { getShoppingList } from '@/lib/shopping/service';
 import { ShoppingList } from '@/components/shopping/shopping-list';
 
-export default async function ListPage() {
+type Props = {
+  searchParams?: Promise<{ imported?: string; skipped?: string }>;
+};
+
+function parseCount(value: string | undefined): number | null {
+  if (!value || !/^\d+$/.test(value)) return null;
+  return parseInt(value, 10);
+}
+
+export default async function ListPage({ searchParams }: Props = {}) {
   const userId = await getCurrentUserId();
   if (!userId) redirect('/login');
 
   const profile = await getUserProfile(userId);
   if (!profile?.familyId) redirect('/onboarding');
 
-  const { items, categories, memberNames } = await getShoppingList(
-    profile.familyId,
-  );
+  const [resolvedParams, { items, categories, memberNames }] =
+    await Promise.all([searchParams, getShoppingList(profile.familyId)]);
+  const { imported, skipped } = resolvedParams ?? {};
+
+  const importedCount = parseCount(imported);
+  const skippedCount = parseCount(skipped) ?? 0;
+  const importSummary =
+    importedCount !== null && (importedCount > 0 || skippedCount > 0)
+      ? { added: importedCount, skipped: skippedCount }
+      : null;
 
   // Serialize for client components (snake_case props, dates as strings)
   const serializedItems = items.map((item) => ({
@@ -43,6 +59,7 @@ export default async function ListPage() {
       memberNames={memberNames}
       familyId={profile.familyId}
       currentUserId={userId}
+      importSummary={importSummary}
     />
   );
 }

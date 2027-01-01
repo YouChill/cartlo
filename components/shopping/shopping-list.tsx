@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useOptimistic, useState, useTransition } from 'react';
-import { ShoppingCart } from 'lucide-react';
+import { CheckCircle2, ShoppingCart, X } from 'lucide-react';
 import { CategoryHeader } from './category-header';
 import { CategoryFilters } from './category-filters';
 import { AddProductInput, type NewProduct } from './add-product-input';
@@ -111,9 +111,11 @@ export function ShoppingList({
   familyId,
   currentUserId,
   preview = false,
+  importSummary = null,
 }: ShoppingListData & {
   /** Drawn from the device's copy: no realtime, nothing written back. */
   preview?: boolean;
+  importSummary?: { added: number; skipped: number } | null;
 }) {
   useRealtimeShoppingList(preview ? null : familyId);
 
@@ -135,6 +137,32 @@ export function ShoppingList({
   const [items, applyOptimistic] = useOptimistic(serverItems, applyChange);
   const [, startTransition] = useTransition();
   const [listError, setListError] = useState<string | null>(null);
+  const [visibleImportSummary, setVisibleImportSummary] = useState<{
+    added: number;
+    skipped: number;
+  } | null>(importSummary);
+  const [lastImportSummary, setLastImportSummary] = useState(importSummary);
+
+  if (importSummary !== lastImportSummary) {
+    setLastImportSummary(importSummary);
+    if (importSummary) {
+      setVisibleImportSummary(importSummary);
+    }
+  }
+
+  useEffect(() => {
+    if (!importSummary || typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('imported') || url.searchParams.has('skipped')) {
+      url.searchParams.delete('imported');
+      url.searchParams.delete('skipped');
+      window.history.replaceState(
+        window.history.state,
+        '',
+        url.pathname + url.search + url.hash,
+      );
+    }
+  }, [importSummary]);
 
   const [activeFilter, setActiveFilter] = useState<string | null | 'all'>(
     'all',
@@ -221,6 +249,43 @@ export function ShoppingList({
     </p>
   );
 
+  const formatProductsCount = (count: number) => {
+    const abs = Math.abs(count);
+    const mod10 = abs % 10;
+    const mod100 = abs % 100;
+    if (abs === 1) return `${count} produkt`;
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+      return `${count} produkty`;
+    }
+    return `${count} produktów`;
+  };
+
+  const importBanner = visibleImportSummary && (
+    <div
+      role="status"
+      className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-xl border border-mint-200 bg-mint-50 py-1.5 pr-1.5 pl-3.5 text-xs font-medium text-mint-600"
+    >
+      <span className="flex items-center gap-2">
+        <CheckCircle2 className="h-4 w-4 shrink-0 text-mint-500" />
+        <span>
+          {visibleImportSummary.added > 0
+            ? visibleImportSummary.skipped > 0
+              ? `Dodano ${formatProductsCount(visibleImportSummary.added)}, pominięto ${visibleImportSummary.skipped} (już na liście)`
+              : `Dodano ${formatProductsCount(visibleImportSummary.added)} z importu`
+            : `Wszystkie wybrane pozycje były już na liście (pominięto ${visibleImportSummary.skipped})`}
+        </span>
+      </span>
+      <button
+        type="button"
+        onClick={() => setVisibleImportSummary(null)}
+        aria-label="Zamknij komunikat"
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-mint-600/80 hover:bg-mint-100 hover:text-mint-600"
+      >
+        <X className="h-4 w-4" />
+      </button>
+    </div>
+  );
+
   const checkedSection = (
     <CheckedSection
       items={checkedItems}
@@ -235,6 +300,7 @@ export function ShoppingList({
       <div className="pb-4">
         <div className="sticky top-0 z-20 bg-background/85 backdrop-blur-[12px]">
           <AddProductInput onAdd={handleAdd} />
+          {importBanner}
           {errorBanner}
         </div>
         <EmptyState />
@@ -271,6 +337,7 @@ export function ShoppingList({
     <div className="pb-4">
       <div className="sticky top-0 z-20 bg-background/85 backdrop-blur-[12px]">
         <AddProductInput onAdd={handleAdd} />
+        {importBanner}
         {errorBanner}
         <CategoryFilters
           categories={categoryChips}

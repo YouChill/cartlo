@@ -1,4 +1,5 @@
 import { ClearListSnapshot } from '@/components/clear-list-snapshot';
+import { sanitizeCallbackUrl } from '@/lib/auth-redirect';
 import { LoginForm } from './login-form';
 
 export const metadata = {
@@ -6,11 +7,18 @@ export const metadata = {
 };
 
 type Props = {
-  searchParams: Promise<{ join?: string; reset?: string }>;
+  searchParams: Promise<{
+    join?: string;
+    reset?: string;
+    callbackUrl?: string;
+    next?: string;
+  }>;
 };
 
 export default async function LoginPage({ searchParams }: Props) {
-  const { join, reset } = await searchParams;
+  const { join, reset, callbackUrl, next } = await searchParams;
+  const safeCallbackUrl =
+    sanitizeCallbackUrl(callbackUrl) ?? sanitizeCallbackUrl(next) ?? undefined;
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[var(--background)] px-4">
@@ -40,7 +48,11 @@ export default async function LoginPage({ searchParams }: Props) {
             Rodzinna lista zakupow
           </p>
         </div>
-        <LoginForm joinCode={join} passwordReset={reset === '1'} />
+        <LoginForm
+          joinCode={join}
+          passwordReset={reset === '1'}
+          callbackUrl={safeCallbackUrl}
+        />
       </div>
     </div>
   );

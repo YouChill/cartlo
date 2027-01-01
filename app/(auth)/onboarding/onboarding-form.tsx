@@ -14,7 +14,7 @@ const initialState: OnboardingFormState = {
 
 type Step = 'choice' | 'create' | 'success';
 
-export function OnboardingForm() {
+export function OnboardingForm({ callbackUrl }: { callbackUrl?: string }) {
   const [step, setStep] = useState<Step>('choice');
   const [state, formAction, isPending] = useActionState(
     createFamily,
@@ -31,9 +31,12 @@ export function OnboardingForm() {
       <SuccessScreen
         inviteCode={state.inviteCode}
         familyName={state.familyName!}
+        callbackUrl={callbackUrl}
       />
     );
   }
+
+  const nextHref = callbackUrl ?? '/';
 
   if (step === 'create') {
     return (
@@ -83,8 +86,10 @@ export function OnboardingForm() {
                 {state.hasFamily && (
                   <>
                     {' '}
-                    <Link href="/" className="font-semibold underline">
-                      Przejdź do listy
+                    <Link href={nextHref} className="font-semibold underline">
+                      {callbackUrl?.startsWith('/import')
+                        ? 'Wróć do importu'
+                        : 'Przejdź do listy'}
                     </Link>
                   </>
                 )}
@@ -138,9 +143,11 @@ export function OnboardingForm() {
 function SuccessScreen({
   inviteCode,
   familyName,
+  callbackUrl,
 }: {
   inviteCode: string;
   familyName: string;
+  callbackUrl?: string;
 }) {
   const [copied, setCopied] = useState(false);
 
@@ -206,7 +213,11 @@ function SuccessScreen({
         asChild
         className="h-11 w-full rounded-xl bg-mint-400 text-[15px] font-semibold text-white shadow-sm hover:bg-mint-500 active:bg-mint-600"
       >
-        <Link href="/">Przejdź do listy</Link>
+        <Link href={callbackUrl ?? '/'}>
+          {callbackUrl?.startsWith('/import')
+            ? 'Przejdź do importu'
+            : 'Przejdź do listy'}
+        </Link>
       </Button>
     </div>
   );
